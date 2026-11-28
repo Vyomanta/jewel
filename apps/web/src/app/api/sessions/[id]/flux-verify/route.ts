@@ -1,8 +1,6 @@
-import { readFile, writeFile } from 'node:fs/promises';
-import path from 'node:path';
 import { z } from 'zod';
 import { body, failure } from '@/lib/http';
-import { getSession, sessionDir } from '@/lib/store';
+import { getSession, readSessionFile, writeSessionFile } from '@/lib/store';
 import { verifySemimountImage } from '@/lib/vision/flux-verify';
 
 export const runtime = 'nodejs';
@@ -22,17 +20,18 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
   try {
     const session = await getSession((await ctx.params).id);
     const data = RequestSchema.parse(await body(request).catch(() => ({})));
-    const dir = sessionDir(session.id);
 
-    const originalPng = await readFile(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ dir, 'reference.png'));
+    const originalPng = await readSessionFile(session.id, 'reference.png');
     const semiFile = data.semimountFilename || 'semimount.png';
-    const semimountPng = await readFile(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ dir, semiFile));
+    const semimountPng = await readSessionFile(session.id, semiFile);
     const usedPrompt = data.prompt?.trim() || session.fluxSemimountPrompt || 'Metal-only semi-mount';
 
     const verdict = await verifySemimountImage(originalPng, semimountPng, usedPrompt);
-    await writeFile(
-      path.join(dir, 'gate1-semimount-verdict.json'),
+    await writeSessionFile(
+      session.id,
+      'gate1-semimount-verdict.json',
       JSON.stringify({ ...verdict, checkedFile: semiFile, checkedAt: new Date().toISOString() }, null, 2),
+      'application/json',
     );
     return Response.json(verdict);
   } catch (error) {

@@ -1,17 +1,121 @@
 import {createHash,randomBytes} from 'node:crypto';
-import {mkdir,readFile,writeFile,rename,readdir,open,unlink} from 'node:fs/promises';
+import {mkdir,readFile,writeFile,rename,readdir,open,unlink,stat} from 'node:fs/promises';
 import path from 'node:path';
+import {del,list,put} from '@vercel/blob';
 import type {LabSession,Job} from './lab-schema';
 import {SessionId} from './lab-schema';
 
 // Uploaded runtime artifacts belong outside the deployment's source-file trace.
-// On Vercel serverless, /var/task is read-only so default to /tmp/jewel-web-lab unless ARTIFACT_ROOT is configured.
+// When BLOB_READ_WRITE_TOKEN is set (Vercel), all sessions, jobs, and binary artifacts persist in Vercel Blob.
+// Otherwise (local dev), everything writes to local disk under ARTIFACT_ROOT / artifacts/web-lab.
 export const root=path.resolve(/* turbopackIgnore: true */ process.env.ARTIFACT_ROOT??(process.env.VERCEL?'/tmp/jewel-web-lab':path.join(process.cwd(),'../../artifacts/web-lab')));
+export const useBlobStorage=()=>Boolean(process.env.BLOB_READ_WRITE_TOKEN?.trim());
 export const hash=(data:Buffer|string)=>createHash('sha256').update(data).digest('hex');
 export function sessionDir(id:string){SessionId.parse(id);return path.join(root,'sessions',id);}
 export function jobPath(id:string){SessionId.parse(id);return path.join(root,'jobs',`${id}.json`);}
+
+function guessContentType(name:string):string{
+  const ext=path.extname(name).toLowerCase();
+  const map:Record<string,string>={
+    '.json':'application/json',
+    '.png':'image/png',
+    '.jpg':'image/jpeg',
+    '.jpeg':'image/jpeg',
+    '.webp':'image/webp',
+    '.svg':'image/svg+xml',
+    '.glb':'model/gltf-binary',
+    '.zip':'application/zip',
+    '.3dm':'application/octet-stream',
+    '.stl':'model/stl',
+  };
+  return map[ext]??'application/octet-stream';
+}
+
+function normKey(relKey:string):string{
+  return relKey.replace(/^\/+/,'').replace(/\\/g,'/');
+}
+
+export async function writeStoreFile(relKey:string,data:Buffer|Uint8Array|string,contentType?:string):Promise<void>{
+  const key=normKey(relKey);
+  if(useBlobStorage()){
+    const body=typeof data==='string'?data:Buffer.from(data);
+    await put(key,body,{
+      access:'public',
+      addRandomSuffix:false,
+      allowOverwrite:true,
+      contentType:contentType??guessContentType(key),
+    });
+    return;
+  }
+  const full=path.join(root,key);
+  await mkdir(path.dirname(full),{recursive:true});
+  await writeFile(full,data);
+}
+
+export async function readStoreFile(relKey:string):Promise<Buffer>{
+  const key=normKey(relKey);
+  if(useBlobStorage()){
+    const {blobs}=await list({prefix:key,limit:10});
+    const exact=blobs.find(b=>b.pathname===key);
+    if(!exact)throw Object.assign(new Error(`Artifact not found: ${key}`),{code:'ENOENT'});
+    const res=await fetch(exact.url,{cache:'no-store'});
+    if(!res.ok)throw Object.assign(new Error(`Artifact fetch failed (${res.status}): ${key}`),{code:'ENOENT'});
+    return Buffer.from(await res.arrayBuffer());
+  }
+  return readFile(path.join(root,key));
+}
+
+export async function hasStoreFile(relKey:string):Promise<boolean>{
+  const key=normKey(relKey);
+  if(useBlobStorage()){
+    const {blobs}=await list({prefix:key,limit:5});
+    return blobs.some(b=>b.pathname===key);
+  }
+  try{await stat(path.join(root,key));return true;}catch{return false;}
+}
+
+export async function listStoreFiles(prefix:string):Promise<string[]>{
+  const key=normKey(prefix);
+  if(useBlobStorage()){
+    const out:string[]=[];
+    let cursor:string|undefined;
+    do{
+      const res=await list({prefix:key,limit:200,...(cursor?{cursor}:{})});
+      for(const b of res.blobs)out.push(b.pathname);
+      cursor=res.hasMore?res.cursor:undefined;
+    }while(cursor);
+    return out;
+  }
+  const dir=path.join(root,key);
+  try{
+    const names=await readdir(dir);
+    return names.map(n=>normKey(path.posix.join(key,n)));
+  }catch{return [];}
+}
+
+export async function deleteStoreFile(relKey:string):Promise<void>{
+  const key=normKey(relKey);
+  if(useBlobStorage()){
+    const {blobs}=await list({prefix:key,limit:10});
+    const exact=blobs.find(b=>b.pathname===key);
+    if(exact)await del(exact.url);
+    return;
+  }
+  await unlink(path.join(root,key)).catch(()=>{});
+}
+
+export function sessionFileKey(id:string,name:string){SessionId.parse(id);return `sessions/${id}/${name}`;}
+export async function readSessionFile(id:string,name:string){return readStoreFile(sessionFileKey(id,name));}
+export async function writeSessionFile(id:string,name:string,data:Buffer|Uint8Array|string,contentType?:string){return writeStoreFile(sessionFileKey(id,name),data,contentType);}
+export async function hasSessionFile(id:string,name:string){return hasStoreFile(sessionFileKey(id,name));}
+
 export async function readJson<T>(p:string):Promise<T>{return JSON.parse(await readFile(p,'utf8')) as T;}
 export async function atomicJson(p:string,data:unknown){
+  if(useBlobStorage()){
+    const rel=path.relative(root,p);
+    await writeStoreFile(rel,JSON.stringify(data,null,2),'application/json');
+    return;
+  }
   await mkdir(path.dirname(p),{recursive:true});
   const payload=JSON.stringify(data,null,2);
   const temp=`${p}.${randomBytes(6).toString('hex')}.tmp`;
@@ -25,11 +129,32 @@ export async function atomicJson(p:string,data:unknown){
     }
   }
 }
-export async function getSession(id:string){return readJson<LabSession>(path.join(sessionDir(id),'session.json'));}
-export async function saveSession(s:LabSession){await atomicJson(path.join(sessionDir(s.id),'session.json'),s);}
-export async function getJob(id:string){return readJson<Job>(jobPath(id));}
-export async function saveJob(j:Job){await atomicJson(jobPath(j.id),j);}
-export async function jobs(){await mkdir(path.join(root,'jobs'),{recursive:true});return Promise.all((await readdir(path.join(root,'jobs'))).filter(x=>x.endsWith('.json')).map(x=>readJson<Job>(path.join(root,'jobs',x))));}
+
+export async function getSession(id:string):Promise<LabSession>{
+  if(useBlobStorage())return JSON.parse((await readSessionFile(id,'session.json')).toString('utf8')) as LabSession;
+  return readJson<LabSession>(path.join(sessionDir(id),'session.json'));
+}
+export async function saveSession(s:LabSession){
+  if(useBlobStorage()){await writeSessionFile(s.id,'session.json',JSON.stringify(s,null,2),'application/json');return;}
+  await atomicJson(path.join(sessionDir(s.id),'session.json'),s);
+}
+export async function getJob(id:string):Promise<Job>{
+  if(useBlobStorage()){SessionId.parse(id);return JSON.parse((await readStoreFile(`jobs/${id}.json`)).toString('utf8')) as Job;}
+  return readJson<Job>(jobPath(id));
+}
+export async function saveJob(j:Job){
+  if(useBlobStorage()){await writeStoreFile(`jobs/${j.id}.json`,JSON.stringify(j,null,2),'application/json');return;}
+  await atomicJson(jobPath(j.id),j);
+}
+export async function jobs():Promise<Job[]>{
+  if(useBlobStorage()){
+    const keys=(await listStoreFiles('jobs/')).filter(k=>k.endsWith('.json'));
+    const loaded=await Promise.all(keys.map(async k=>{try{return JSON.parse((await readStoreFile(k)).toString('utf8')) as Job;}catch{return null;}}));
+    return loaded.filter((j):j is Job=>Boolean(j));
+  }
+  await mkdir(path.join(root,'jobs'),{recursive:true});
+  return Promise.all((await readdir(path.join(root,'jobs'))).filter(x=>x.endsWith('.json')).map(x=>readJson<Job>(path.join(root,'jobs',x))));
+}
 export const assetUrl=(id:string,name:string)=>`/api/assets/${id}/${encodeURIComponent(name)}`;
 export async function bridgeToken(){
   const envToken=process.env.JEWEL_BRIDGE_TOKEN?.trim();
@@ -38,6 +163,7 @@ export async function bridgeToken(){
   try {const f=await open(p,'wx');const token=randomBytes(32).toString('hex');await f.writeFile(token);await f.close();return token;}catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST')throw e;return (await readFile(p,'utf8')).trim();}
 }
 export async function locked<T>(action:()=>Promise<T>):Promise<T>{
+  if(useBlobStorage())return action();
   await mkdir(root,{recursive:true});const p=path.join(root,'queue.lock');let acquired=false;
   for(let i=0;i<100;i++){try{const f=await open(p,'wx');await f.close();acquired=true;break;}catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST')throw e;await new Promise(r=>setTimeout(r,30));}}
   if(!acquired)throw new Error('Queue is busy; retry shortly');

@@ -1,9 +1,7 @@
-import { writeFile } from 'node:fs/promises';
-import path from 'node:path';
 import sharp from 'sharp';
 import { z } from 'zod';
 import { body, failure, rawBody } from '@/lib/http';
-import { assetUrl, getSession, hash, saveSession, sessionDir } from '@/lib/store';
+import { assetUrl, getSession, hash, saveSession, writeSessionFile } from '@/lib/store';
 import { generateSemimountImage } from '@/lib/vision/semimount';
 
 export const runtime = 'nodejs';
@@ -36,11 +34,10 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
         .png()
         .toBuffer();
 
-      const dir = sessionDir(session.id);
       const rev = hash(cleanPng).slice(0, 16);
       const filename = `semimount-${rev}.png`;
-      await writeFile(path.join(dir, filename), cleanPng);
-      await writeFile(path.join(dir, 'semimount.png'), cleanPng);
+      await writeSessionFile(session.id, filename, cleanPng, 'image/png');
+      await writeSessionFile(session.id, 'semimount.png', cleanPng, 'image/png');
 
       const updated = {
         ...session,

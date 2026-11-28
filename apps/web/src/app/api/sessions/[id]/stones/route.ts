@@ -1,7 +1,5 @@
-import { readFile, writeFile } from 'node:fs/promises';
-import path from 'node:path';
 import { z } from 'zod';
-import { getSession, saveSession, sessionDir, hash, locked, jobs, readJson, atomicJson } from '@/lib/store';
+import { getSession, saveSession, hash, locked, jobs, readSessionFile, writeSessionFile } from '@/lib/store';
 import { body, failure } from '@/lib/http';
 import { AnalysisSchema, StoneSchema, type Stone } from '@/lib/lab-schema';
 import { diagrams } from '@/lib/diagrams';
@@ -75,15 +73,11 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
         .map(s => s.id);
 
       const oldRevision = session.analysisRevision!;
-      const dir = sessionDir(id);
       const analysis = AnalysisSchema.parse({ ...session.analysis, stones });
 
       for (const name of ['analysis.json', 'blueprint.json', 'proxy.glb', 'proxy-provenance.json', 'front.png', 'side.png', 'top.png', 'rear.png', 'wireframe.png']) {
         try {
-          await writeFile(
-            path.join(/* turbopackIgnore: true */ dir, `previous-${oldRevision.slice(0, 12)}-${name}`),
-            await readFile(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ dir, name)),
-          );
+          await writeSessionFile(id, `previous-${oldRevision.slice(0, 12)}-${name}`, await readSessionFile(id, name));
         } catch (e) {
           if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
         }
@@ -96,10 +90,10 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
       delete session.proxyParams;
       delete session.proxyUrl;
       delete session.wireframeUrl;
-      await atomicJson(path.join(dir, 'analysis.json'), analysis);
+      await writeSessionFile(id, 'analysis.json', JSON.stringify(analysis, null, 2), 'application/json');
 
       if (analysis.category === 'ring') {
-        const blueprint = JewelryBlueprintSchema.parse(await readJson(path.join(dir, 'blueprint.json')));
+        const blueprint = JewelryBlueprintSchema.parse(JSON.parse((await readSessionFile(id, 'blueprint.json')).toString('utf8')));
         const prevBlueprintById = new Map(blueprint.gemstones.map(g => [g.id, g]));
         const unknownDim = () => ({
           value: null,
@@ -131,10 +125,10 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
         blueprint.revision++;
         blueprint.reconstruction.proxyGenerated = false;
         blueprint.reconstruction.multiviewReady = false;
-        await atomicJson(path.join(dir, 'blueprint.json'), blueprint);
+        await writeSessionFile(id, 'blueprint.json', JSON.stringify(blueprint, null, 2), 'application/json');
       }
 
-      await atomicJson(path.join(dir, `review-${Date.now()}.json`), {
+      await writeSessionFile(id, `review-${Date.now()}.json`, JSON.stringify({
         previousRevision: oldRevision,
         newRevision: session.analysisRevision,
         reviewedAt: new Date().toISOString(),
@@ -144,7 +138,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
         removedIds,
         editedIds,
         scope: 'visible gemstone additions, removals, cut/role labels and removal contours; no calibrated 3D changes',
-      });
+      }, null, 2), 'application/json');
 
       session.diagrams = await diagrams(session);
       await saveSession(session);

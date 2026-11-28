@@ -1,9 +1,7 @@
-import {readFile,writeFile} from 'node:fs/promises';
-import path from 'node:path';
 import sharp from 'sharp';
 import type {LabSession,Stone} from './lab-schema';
 import {stonePolygon} from './lab-schema';
-import {assetUrl,sessionDir,hash} from './store';
+import {assetUrl,hash,readSessionFile,writeSessionFile} from './store';
 import {cutOutlineSvg} from './cut-profile';
 import {buildMetalSeatConditioning} from './vision/metal-conditioning';
 const esc=(s:string)=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
@@ -11,8 +9,9 @@ const frame=(body:string,width=1000,height=1000)=>`<svg xmlns="http://www.w3.org
 const normalized=(body:string,width:number,height:number)=>frame(body).replace('width="1000" height="1000" viewBox',`width="${width}" height="${height}" viewBox`);
 export function maskSvg(stones:Stone[],width:number,height:number,inset:number){return normalized(`<defs><mask id="cut"><rect width="1000" height="1000" fill="white"/>${stones.map(s=>`<polygon points="${stonePolygon(s,inset).map(p=>p.join(',')).join(' ')}" fill="black"/>`).join('')}</mask></defs><rect width="1000" height="1000" fill="white" mask="url(#cut)"/>`,width,height);}
 export async function diagrams(session:LabSession){
-  const a=session.analysis!;const directory=sessionDir(session.id);
-  const image=(await readFile(path.join(directory,'reference.png'))).toString('base64');
+  const a=session.analysis!;
+  const refBuffer=await readSessionFile(session.id,'reference.png');
+  const image=refBuffer.toString('base64');
   const annotations=[...a.parts.map(p=>({...p,color:'#468574'})),...a.stones.map(s=>({...s,color:'#ac753b'}))].map(p=>{
     const [y0,x0,y1,x1]=p.box;
     return `<rect x="${x0}" y="${y0}" width="${x1-x0}" height="${y1-y0}" rx="4" fill="none" stroke="${p.color}" stroke-width="3"/><text x="${x0+4}" y="${Math.max(18,y0-7)}" font-family="Arial" font-size="18" font-weight="bold" fill="${p.color}" stroke="white" stroke-width="3" paint-order="stroke">${esc(p.id+' · '+p.label)}</text>`;
@@ -25,7 +24,7 @@ export async function diagrams(session:LabSession){
   const crops=await Promise.all(a.stones.map(async s=>{
     const left=Math.min(session.width-1,Math.floor(s.box[1]/1000*session.width)),top=Math.min(session.height-1,Math.floor(s.box[0]/1000*session.height));
     const width=Math.max(1,Math.min(session.width-left,Math.ceil((s.box[3]-s.box[1])/1000*session.width))),height=Math.max(1,Math.min(session.height-top,Math.ceil((s.box[2]-s.box[0])/1000*session.height)));
-    return (await sharp(path.join(directory,'reference.png')).extract({left,top,width,height}).resize(96,96,{fit:'contain',background:'#faf8f4'}).png().toBuffer()).toString('base64');
+    return (await sharp(refBuffer).extract({left,top,width,height}).resize(96,96,{fit:'contain',background:'#faf8f4'}).png().toBuffer()).toString('base64');
   }));
   const sizes=frame(`<rect width="1000" height="${height}" fill="#faf8f4"/><text x="35" y="45" font-size="24" font-family="Arial" fill="#333">Gemstone size &amp; shape study</text>${a.stones.map((s,i)=>{
     const y=105+i*130;const [y0,x0,y1,x1]=s.box;const ratio=(x1-x0)/(y1-y0);
@@ -35,12 +34,12 @@ export async function diagrams(session:LabSession){
     return `<g fill="none" stroke="#b28b50" stroke-width="2">${outline}</g><image x="810" y="${y-48}" width="96" height="96" href="data:image/png;base64,${crops[i]}"/><text x="190" y="${y-20}" font-size="22" font-family="Arial" fill="#333">${esc(s.id+' · '+s.cut+' · '+s.role)}</text><text x="190" y="${y+15}" font-size="20" font-family="Arial" fill="#777">${esc(dims)}</text><text x="190" y="${y+43}" font-size="16" font-family="Arial" fill="#888">${esc(s.label)} · model confidence ${Math.round(s.confidence*100)}%</text>`;
   }).join('')}${!a.stones.length?'<text x="35" y="120" font-size="22" font-family="Arial" fill="#777">No gemstones detected with this image.</text>':''}`,1000,height);
   const assets=[['annotations.svg',overlay,'Component map','Gemini-detected regions on your photograph'],['structure.svg',structure,'Architectural study','Visible contours and structural part regions'],['gemstones.svg',sizes,'Gemstone study','Detected cuts, roles and size evidence']] as const;
-  for(const [name,svg] of assets)await writeFile(path.join(/* turbopackIgnore: true */ directory,name),svg);
+  await Promise.all(assets.map(([name,svg])=>writeSessionFile(session.id,name,svg,'image/svg+xml')));
   // Candidate mask previews: transparent cutout + prong-safe recessed metal-seat preview.
-  const refBuffer=await readFile(path.join(directory,'reference.png'));
   const mask=await sharp(Buffer.from(maskSvg(a.stones,session.width,session.height,0.08))).png().toBuffer();
-  await sharp(refBuffer).ensureAlpha().composite([{input:mask,blend:'dest-in'}]).png().toFile(path.join(directory,'metal-mask-preview.png'));
+  const maskPreview=await sharp(refBuffer).ensureAlpha().composite([{input:mask,blend:'dest-in'}]).png().toBuffer();
+  await writeSessionFile(session.id,'metal-mask-preview.png',maskPreview,'image/png');
   const seat=await buildMetalSeatConditioning(refBuffer,session.width,session.height,a.stones,a.ring.settingType);
-  await writeFile(path.join(directory,'metal-seat-preview.png'),seat.png);
+  await writeSessionFile(session.id,'metal-seat-preview.png',seat.png,'image/png');
   return assets.map(([name,svg,title,detail])=>({name:title,url:`${assetUrl(session.id,name)}?v=${hash(svg).slice(0,16)}`,detail}));
 }

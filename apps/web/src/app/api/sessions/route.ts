@@ -1,8 +1,6 @@
 import {randomUUID} from 'node:crypto';
-import {mkdir,writeFile} from 'node:fs/promises';
-import path from 'node:path';
 import sharp from 'sharp';
-import {assetUrl,hash,saveSession,sessionDir} from '@/lib/store';
+import {assetUrl,hash,saveSession,writeSessionFile} from '@/lib/store';
 import {failure,rawBody} from '@/lib/http';
 import type {LabSession} from '@/lib/lab-schema';
 export const runtime='nodejs';
@@ -20,10 +18,10 @@ export async function POST(request:Request){try{
   const ringSizeUs=ringSizeValue?Number(ringSizeValue):null;
   const referenceDiameter=refValue?Number(refValue):(ringSizeUs!==null&&Number.isFinite(ringSizeUs)?Number((11.63+0.8128*Math.max(3,Math.min(15,ringSizeUs))).toFixed(2)):null);
   if(referenceDiameter!==null&&(!Number.isFinite(referenceDiameter)||referenceDiameter<8||referenceDiameter>35))throw new Error('Known inner diameter must be between 8 and 35 mm, or left blank.');
-  const id=randomUUID(),dir=sessionDir(id);await mkdir(dir,{recursive:true});
-  const original=`original.${meta.format==='jpeg'?'jpg':meta.format}`;await writeFile(path.join(dir,original),bytes);
+  const id=randomUUID();
+  const original=`original.${meta.format==='jpeg'?'jpg':meta.format}`;await writeSessionFile(id,original,bytes);
   const normalized=await sharp(bytes,{limitInputPixels:25_000_000}).rotate().resize({width:1600,height:1600,fit:'inside',withoutEnlargement:true}).png().toBuffer();
-  await writeFile(path.join(dir,'reference.png'),normalized);const image=await sharp(normalized).metadata();
+  await writeSessionFile(id,'reference.png',normalized,'image/png');const image=await sharp(normalized).metadata();
   const session:LabSession={id,createdAt:new Date().toISOString(),imageUrl:assetUrl(id,'reference.png'),originalUrl:assetUrl(id,original),width:image.width!,height:image.height!,sha256:hash(bytes),referenceDiameter,ringSizeUs,targetMetal};
   await saveSession(session);return Response.json(session,{status:201});
 }catch(error){return failure(error);}}

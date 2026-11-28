@@ -1,8 +1,6 @@
-import { readFile, writeFile } from 'node:fs/promises';
-import path from 'node:path';
 import { z } from 'zod';
 import { body, failure } from '@/lib/http';
-import { getSession, saveSession, sessionDir } from '@/lib/store';
+import { getSession, readSessionFile, saveSession, writeSessionFile } from '@/lib/store';
 import { generateFluxSemimountPrompt } from '@/lib/vision/flux-prompt';
 
 export const runtime = 'nodejs';
@@ -17,15 +15,15 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     const data = RequestSchema.parse(await body(request).catch(() => ({})));
     const hint = data.hint?.trim();
 
-    const dir = sessionDir(session.id);
-    const referencePng = await readFile(path.join(dir, 'reference.png'));
+    const referencePng = await readSessionFile(session.id, 'reference.png');
     const result = await generateFluxSemimountPrompt(referencePng, {
       ...(session.analysis ? { analysis: session.analysis } : {}),
       ...(hint ? { userHint: hint } : {}),
     });
 
-    await writeFile(
-      path.join(dir, 'flux-prompt.json'),
+    await writeSessionFile(
+      session.id,
+      'flux-prompt.json',
       JSON.stringify(
         {
           prompt: result.prompt,
@@ -37,6 +35,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
         null,
         2,
       ),
+      'application/json',
     );
 
     const updated = {

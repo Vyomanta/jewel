@@ -305,3 +305,9 @@ their provenance or claim that their outputs meet production requirements.
   - Added `typescript` & `@types/node` to `apps/web/package.json` and excluded `src/**/*.test.ts` from `apps/web/tsconfig.json` — deployed live at `https://jewel-puce-ten.vercel.app/`.
   - Updated `store.ts` to default `ARTIFACT_ROOT` to `/tmp/jewel-web-lab` on Vercel (`process.env.VERCEL`) and read `JEWEL_BRIDGE_TOKEN` from env; updated `/api/colab` to update `relay-status.json` on `claim`/`heartbeat` so the **Colab L4 Connected** badge lights up automatically.
 - **1-Cell Colab Worker (`scripts/colab/vercel_worker_cell.py`):** Self-contained Colab cell that mounts Drive, restores cached `TRELLIS.2` env, loads `HF_TOKEN` + `JEWEL_BRIDGE_TOKEN` from Colab Secrets, and polls `https://jewel-puce-ten.vercel.app/api/colab` directly with no local laptop relay needed. (Note: upgrading `store.ts` from `/tmp` to Vercel Blob is the recommended next step for multi-instance persistence.)
+
+
+## 2026-11-28 20:38 IST — Dual-mode Vercel Blob (`@vercel/blob`) persistence across all sessions, jobs & Colab chunks
+
+- Installed `@vercel/blob` in `apps/web/package.json` and upgraded `apps/web/src/lib/store.ts` with automatic dual-mode storage: uses Vercel Blob (`put`/`list`/`del` with `BLOB_READ_WRITE_TOKEN`) on Vercel serverless deployments and preserves local disk storage (`artifacts/web-lab`) on localhost.
+- Migrated `sessions`, `assets/[id]/[name]`, `colab` (including Blob-native chunk upload/assembly `jobs/chunks/<id>/<offset>.bin`), `colab/status`, `sessions/[id]/jobs`, `flux-prompt`, `flux-verify`, `semimount`, `stones`, `jobs/[id]/cad-export`, `lib/vision.ts`, and `lib/diagrams.ts` to use `store.ts` helpers — eliminating cross-Lambda `/tmp` "Session or artifact not found" errors on `https://jewel-puce-ten.vercel.app/`.

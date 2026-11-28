@@ -1,10 +1,8 @@
 import { GoogleGenAI } from '@google/genai';
 import sharp from 'sharp';
 import { z } from 'zod';
-import { readFile, writeFile } from 'node:fs/promises';
-import path from 'node:path';
 import { AnalysisSchema, type Analysis, type LabSession, type Stone } from './lab-schema';
-import { hash, sessionDir } from './store';
+import { hash, readSessionFile, writeSessionFile } from './store';
 import { JewelryBlueprintSchema } from '../../../../packages/blueprint-schema/src/index';
 import { HttpError } from './http';
 import { requestVision, isVisionTimeout } from './vision-request';
@@ -70,8 +68,7 @@ export async function analyze(session: LabSession) {
   const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim() || '';
   const hasFallbackModel = Boolean(fallbackModel && fallbackModel !== primaryModel);
 
-  const dir = sessionDir(session.id);
-  const image = await readFile(path.join(dir, 'reference.png'));
+  const image = await readSessionFile(session.id, 'reference.png');
   // Send a compact high-clarity JPEG to Gemini (5-10x smaller than raw PNG, much lower 503/latency)
   // while keeping original.jpg and reference.png completely untouched on disk.
   const pass1Jpeg = await sharp(image)
@@ -112,7 +109,7 @@ export async function analyze(session: LabSession) {
       timeout: isVisionTimeout(e),
       message: String((e as Error).message).replaceAll(process.env.GEMINI_API_KEY, '[redacted]').slice(0, 8000),
     };
-    await writeFile(path.join(dir, 'vision-error.json'), JSON.stringify(diagnostic, null, 2));
+    await writeSessionFile(session.id, 'vision-error.json', JSON.stringify(diagnostic, null, 2), 'application/json');
     if (isVisionTimeout(e)) throw new HttpError('Image analysis timed out after trying the available models. Your photograph is saved. Please retry the study; you do not need to upload it again.', 504);
     if (code && [500, 502, 503, 504].includes(code)) throw new HttpError('The image analysis service is temporarily busy. Your photograph is saved. Please retry the image study shortly.', 503);
     throw new HttpError(
@@ -124,7 +121,7 @@ export async function analyze(session: LabSession) {
   }
 
   if (!text) throw new Error('Gemini returned no structured analysis.');
-  await writeFile(path.join(dir, 'vision-response.json'), text);
+  await writeSessionFile(session.id, 'vision-response.json', text, 'application/json');
 
   let analysis: Analysis;
   try {
@@ -215,8 +212,8 @@ export async function analyze(session: LabSession) {
   }
 
   const revision = hash(JSON.stringify(analysis));
-  await writeFile(path.join(dir, 'analysis.json'), JSON.stringify(analysis, null, 2));
-  await writeFile(path.join(dir, 'vision-usage.json'), JSON.stringify({ recordedAt: new Date().toISOString(), calls: usageLog }, null, 2));
+  await writeSessionFile(session.id, 'analysis.json', JSON.stringify(analysis, null, 2), 'application/json');
+  await writeSessionFile(session.id, 'vision-usage.json', JSON.stringify({ recordedAt: new Date().toISOString(), calls: usageLog }, null, 2), 'application/json');
 
   if (analysis.category === 'ring') {
     const evidence = { score: null, source: 'estimated' as const, sourceImageIds: ['reference'], needsReview: true };
@@ -257,7 +254,7 @@ export async function analyze(session: LabSession) {
       reconstruction: { inputImageCount: 1, proxyGenerated: false, multiviewReady: false },
       validation: { errors: [], warnings: analysis.warnings },
     });
-    await writeFile(path.join(dir, 'blueprint.json'), JSON.stringify(blueprint, null, 2));
+    await writeSessionFile(session.id, 'blueprint.json', JSON.stringify(blueprint, null, 2), 'application/json');
   }
 
   return { analysis, analysisRevision: revision, analysisModel: model };

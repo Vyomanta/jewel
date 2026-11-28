@@ -1,8 +1,6 @@
-import { readFile, writeFile } from 'node:fs/promises';
-import path from 'node:path';
 import { z } from 'zod';
 import { body, failure } from '@/lib/http';
-import { assetUrl, getJob, getSession, publicJob, saveJob, sessionDir } from '@/lib/store';
+import { assetUrl, getJob, getSession, publicJob, readSessionFile, saveJob, writeSessionFile } from '@/lib/store';
 import { exportVendorCadPackage, parseGlbToThreeGroup } from '@/lib/reconstruction/cad-exporter';
 
 export const runtime = 'nodejs';
@@ -22,8 +20,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     const session = await getSession(job.sessionId);
     const data = RequestSchema.parse(await body(request).catch(() => ({})));
 
-    const dir = sessionDir(session.id);
-    const metalGlbBytes = new Uint8Array(await readFile(path.join(dir, `metal-${job.id}.glb`)));
+    const metalGlbBytes = new Uint8Array(await readSessionFile(session.id, `metal-${job.id}.glb`));
     const metalGroup = parseGlbToThreeGroup(metalGlbBytes);
     const stones = session.analysis?.stones ?? job.stones ?? [];
 
@@ -38,9 +35,9 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     });
 
     const zipFilename = `vendor-cad-${job.id}.zip`;
-    await writeFile(path.join(dir, zipFilename), exported.zipBytes);
-    await writeFile(path.join(dir, `ring-master-${job.id}.3dm`), exported.master3dmBytes);
-    await writeFile(path.join(dir, `cad-report-${job.id}.json`), JSON.stringify(exported.report, null, 2), 'utf8');
+    await writeSessionFile(session.id, zipFilename, exported.zipBytes, 'application/zip');
+    await writeSessionFile(session.id, `ring-master-${job.id}.3dm`, exported.master3dmBytes, 'application/octet-stream');
+    await writeSessionFile(session.id, `cad-report-${job.id}.json`, JSON.stringify(exported.report, null, 2), 'application/json');
 
     job.cadPackageUrl = assetUrl(session.id, zipFilename);
     job.cadReport = exported.report;

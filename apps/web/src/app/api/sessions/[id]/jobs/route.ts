@@ -1,9 +1,7 @@
 import {randomUUID} from 'node:crypto';
-import {readFile,writeFile} from 'node:fs/promises';
-import path from 'node:path';
 import {z} from 'zod';
 import {body,failure} from '@/lib/http';
-import {getSession,saveJob,saveSession,sessionDir,publicJob,jobs,locked} from '@/lib/store';
+import {getSession,saveJob,saveSession,publicJob,jobs,locked,readSessionFile,writeSessionFile} from '@/lib/store';
 import {StoneSchema,type Job} from '@/lib/lab-schema';
 import {maskIssue} from '@/lib/mask-quality';
 import {buildSemimountPrompt} from '@/lib/vision/semimount';
@@ -30,12 +28,11 @@ export async function POST(request:Request,ctx:{params:Promise<{id:string}>}){tr
       semimountPrompt=sanitizeFluxPrompt(session.fluxSemimountPrompt);
     }else{
       try{
-        const dir=sessionDir(session.id);
-        const refPng=await readFile(path.join(dir,'reference.png'));
+        const refPng=await readSessionFile(session.id,'reference.png');
         const generated=await generateFluxSemimountPrompt(refPng,{analysis:session.analysis,...(data.semimountHint?{userHint:data.semimountHint}:{})});
         semimountPrompt=generated.prompt;
         fluxModelId=generated.recommendedFluxModel;
-        await writeFile(path.join(dir,'flux-prompt.json'),JSON.stringify({...generated,hint:data.semimountHint??null,createdAt:new Date().toISOString()},null,2));
+        await writeSessionFile(session.id,'flux-prompt.json',JSON.stringify({...generated,hint:data.semimountHint??null,createdAt:new Date().toISOString()},null,2),'application/json');
         await saveSession({...session,fluxSemimountPrompt:generated.prompt,fluxSemimountPromptModel:generated.usage.model});
       }catch{
         semimountPrompt=buildSemimountPrompt(session.analysis,data.semimountHint);
@@ -43,7 +40,7 @@ export async function POST(request:Request,ctx:{params:Promise<{id:string}>}){tr
     }
     if(!fluxModelId){
       try{
-        const savedMeta=JSON.parse(await readFile(path.join(sessionDir(session.id),'flux-prompt.json'),'utf-8')) as {recommendedFluxModel?:string};
+        const savedMeta=JSON.parse((await readSessionFile(session.id,'flux-prompt.json')).toString('utf-8')) as {recommendedFluxModel?:string};
         if(savedMeta.recommendedFluxModel)fluxModelId=savedMeta.recommendedFluxModel;
       }catch{}
     }
