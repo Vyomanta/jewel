@@ -14,6 +14,7 @@ type Props = {
   onUploadSemimount: (file: File) => Promise<void>;
   onQueueOpenSourceSemimount: (hint: string, customPrompt?: string) => Promise<void>;
   onQueue3D: (useSemimount: boolean) => Promise<void>;
+  onCancelJob: () => Promise<void>;
   onOpen3D: () => void;
 };
 
@@ -29,6 +30,7 @@ export default function SemimountStep({
   onUploadSemimount,
   onQueueOpenSourceSemimount,
   onQueue3D,
+  onCancelJob,
   onOpen3D,
 }: Props) {
   const [hint, setHint] = useState(session.semimountHint ?? '');
@@ -220,6 +222,13 @@ export default function SemimountStep({
               <small>
                 Job {job.id.slice(0, 8)} · {job.useSemimount ? 'Hollow semi-mount input' : 'Masked photo input'}
               </small>
+              {running && (
+                <div style={{ marginTop: 8 }}>
+                  <button type="button" className="secondary" onClick={onCancelJob}>
+                    Cancel / Reset Job
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}

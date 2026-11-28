@@ -675,6 +675,15 @@ export default function Page() {
                       onUploadSemimount={uploadSemimount}
                       onQueueOpenSourceSemimount={queueOpenSourceSemimount}
                       onQueue3D={queue3D}
+                      onCancelJob={async () => {
+                        if (!job) return;
+                        try {
+                          const cancelled = await api<Job>(`/api/jobs/${job.id}`, { method: 'POST' });
+                          setJob(cancelled);
+                        } catch (e) {
+                          setError((e as Error).message);
+                        }
+                      }}
                       onOpen3D={() => setStep('studio3d')}
                     />
 
