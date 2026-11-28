@@ -63,7 +63,8 @@ HEADERS = {"X-Jewel-Token": BRIDGE_TOKEN, "Content-Type": "application/json"}
 
 def post_api(payload):
     r = requests.post(API, headers=HEADERS, json=payload, timeout=90)
-    r.raise_for_status()
+    if not r.ok:
+        raise RuntimeError(f"HTTP {r.status_code} {r.text[:400]}")
     return r.json()
 
 print(f"Connected! Polling {VERCEL_URL} for new ring uploads (Ctrl+C or Stop cell to exit)...")

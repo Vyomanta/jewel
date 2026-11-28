@@ -43,6 +43,7 @@ export async function writeStoreFile(relKey:string,data:Buffer|Uint8Array|string
       access:'public',
       addRandomSuffix:false,
       allowOverwrite:true,
+      cacheControlMaxAge:0,
       contentType:contentType??guessContentType(key),
     });
     return;
@@ -58,7 +59,8 @@ export async function readStoreFile(relKey:string):Promise<Buffer>{
     const {blobs}=await list({prefix:key,limit:10});
     const exact=blobs.find(b=>b.pathname===key);
     if(!exact)throw Object.assign(new Error(`Artifact not found: ${key}`),{code:'ENOENT'});
-    const res=await fetch(exact.url,{cache:'no-store'});
+    const sep=exact.url.includes('?')?'&':'?';
+    const res=await fetch(`${exact.url}${sep}cb=${Date.now()}`,{cache:'no-store'});
     if(!res.ok)throw Object.assign(new Error(`Artifact fetch failed (${res.status}): ${key}`),{code:'ENOENT'});
     return Buffer.from(await res.arrayBuffer());
   }
