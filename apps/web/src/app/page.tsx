@@ -14,6 +14,10 @@ const MetalViewer = dynamic(() => import('@/components/ModelReview'), {
   ssr: false,
   loading: () => <div className="loading-panel">Preparing the 3D viewer…</div>,
 });
+const ParametricRingStudio = dynamic(() => import('@/components/ParametricRingStudio'), {
+  ssr: false,
+  loading: () => <div className="loading-panel">Preparing Parametric Modular 3D Studio…</div>,
+});
 const SemimountShowcase = dynamic(() => import('@/components/SemimountShowcase'), {
   ssr: false,
   loading: () => <div className="loading-panel">Loading preloaded 3D semi-mount showcase…</div>,
@@ -91,6 +95,7 @@ export default function Page() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [step, setStep] = useState<StudioStep>('study');
+  const [studioMode, setStudioMode] = useState<'parametric' | 'neural'>('neural');
 
   const [config, setConfig] = useState<{ visionConfigured: boolean; visionModel: string | null } | null>(null);
   const [job, setJob] = useState<Job | null>(null);
@@ -386,7 +391,7 @@ export default function Page() {
   const stepsMeta: Array<{ id: StudioStep; num: string; title: string; sub: string; done: boolean; disabled: boolean }> = [
     { id: 'study', num: '1', title: 'Upload & Detect', sub: 'Stones & symmetry', done: Boolean(analysis), disabled: false },
     { id: 'semimount', num: '2', title: 'Semi-Mount', sub: 'Hollow metal target', done: Boolean(session?.semimountUrl), disabled: !analysis },
-    { id: 'studio3d', num: '3', title: '3D Customize', sub: 'Diamonds & finish', done: has3D, disabled: !has3D },
+    { id: 'studio3d', num: '3', title: '3D Customize', sub: 'Parametric & neural', done: has3D, disabled: !analysis },
     { id: 'vendor', num: '4', title: 'Vendor CAD', sub: '.3dm / .step handoff', done: Boolean(job?.cadPackageUrl), disabled: !has3D },
   ];
 
@@ -586,8 +591,17 @@ export default function Page() {
                     </div>
 
                     <div className="button-row study-actions">
-                      <button className="primary" onClick={() => setStep('semimount')}>
-                        Next: Generate Diamond-Less Semi-Mount →
+                      <button
+                        className="primary"
+                        onClick={() => {
+                          setStudioMode('parametric');
+                          setStep('studio3d');
+                        }}
+                      >
+                        Open Parametric 3D Customizer (Full Live Morph) →
+                      </button>
+                      <button className="secondary" onClick={() => setStep('semimount')}>
+                        Neural Semi-Mount + TRELLIS.2 (Colab L4) →
                       </button>
                       <a className="secondary" href={`/api/assets/${session.id}/analysis.json?download=1`}>
                         Download Stone Blueprint JSON
@@ -733,24 +747,52 @@ export default function Page() {
                   </>
                 )}
 
-                {step === 'studio3d' && has3D && job?.modelUrl && (
+                {step === 'studio3d' && (
                   <>
                     <div className="button-row study-actions">
-                      <button className="primary" onClick={() => setStep('vendor')}>
-                        Approve Design &amp; Prepare Vendor CAD (.3dm / .step) →
+                      <button
+                        className={studioMode === 'parametric' ? 'primary' : 'secondary'}
+                        onClick={() => setStudioMode('parametric')}
+                      >
+                        Parametric Modular CAD (Full Morph)
                       </button>
+                      {has3D && job?.modelUrl && (
+                        <button
+                          className={studioMode === 'neural' ? 'primary' : 'secondary'}
+                          onClick={() => setStudioMode('neural')}
+                        >
+                          Neural TRELLIS.2 Mesh
+                        </button>
+                      )}
+                      {has3D && (
+                        <button className="secondary" onClick={() => setStep('vendor')}>
+                          Vendor CAD (.3dm / .step) →
+                        </button>
+                      )}
                       <button className="secondary" onClick={() => setStep('semimount')}>
-                        ← Back to Semi-Mount
+                        ← Semi-Mount
                       </button>
                     </div>
-                    <MetalViewer key={job.id} url={job.modelUrl} jobId={job.id} session={session} />
-                    <div className="mesh-stats">
-                      <strong>Hollow TRELLIS.2 Metal:</strong>
-                      <span>{Number(job.report?.faces ?? 0).toLocaleString()} triangles</span>
-                      <span>{String(job.report?.components ?? '?')} component(s)</span>
-                      <span>{job.report?.watertight ? 'Watertight' : 'Open boundaries'}</span>
-                      <span>{Number(job.report?.inferenceSeconds ?? 0).toFixed(1)} s on L4</span>
-                    </div>
+
+                    {studioMode === 'neural' && has3D && job?.modelUrl ? (
+                      <>
+                        <MetalViewer key={job.id} url={job.modelUrl} jobId={job.id} session={session} />
+                        <div className="mesh-stats">
+                          <strong>Hollow TRELLIS.2 Metal (Hybrid Morph Ready):</strong>
+                          <span>{Number(job.report?.faces ?? 0).toLocaleString()} triangles</span>
+                          <span>{String(job.report?.components ?? '?')} component(s)</span>
+                          <span>{job.report?.watertight ? 'Watertight' : 'Open boundaries'}</span>
+                          <span>{Number(job.report?.inferenceSeconds ?? 0).toFixed(1)} s on L4</span>
+                        </div>
+                      </>
+                    ) : (
+                      <ParametricRingStudio
+                        session={session}
+                        ringSizeUs={ringSizeUs}
+                        targetMetal={targetMetal}
+                        onRingSizeChange={setRingSizeUs}
+                      />
+                    )}
                   </>
                 )}
 

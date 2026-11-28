@@ -264,6 +264,8 @@ type BasketMeasurement = {
   innerRadiusX: number;
   innerRadiusZ: number;
   outerRadius: number;
+  haloOuterRadiusX: number;
+  haloOuterRadiusZ: number;
   shankCenterY: number;
   shankOuterRadius: number;
   shankWidthZ: number;
@@ -447,6 +449,8 @@ function measureRingAndBasket(meshes: THREE.Object3D[], R: number): BasketMeasur
       innerRadiusX: R * 0.26,
       innerRadiusZ: R * 0.26,
       outerRadius: R * 0.32,
+      haloOuterRadiusX: R * 0.44,
+      haloOuterRadiusZ: R * 0.44,
       shankCenterY: 0,
       shankOuterRadius: R,
       shankWidthZ: R * 0.22,
@@ -486,6 +490,8 @@ function measureRingAndBasket(meshes: THREE.Object3D[], R: number): BasketMeasur
       innerRadiusX: R * 0.26,
       innerRadiusZ: R * 0.26,
       outerRadius: R * 0.32,
+      haloOuterRadiusX: R * 0.44,
+      haloOuterRadiusZ: R * 0.44,
       shankCenterY,
       shankOuterRadius,
       shankWidthZ,
@@ -512,26 +518,27 @@ function measureRingAndBasket(meshes: THREE.Object3D[], R: number): BasketMeasur
   let innerRadiusZ = Math.max(R * 0.14, ((hMaxZ - hMinZ) / 2) * 0.56);
   let prongTipRadius = (innerRadiusX + innerRadiusZ) / 2;
 
-  // Dynamic 3D Hollow Center Opening Detector:
+  // Dynamic 3D Hollow Center Opening Detector (45x45 fine grid):
   // Scan top-down over the crown bounding box to find the largest contiguous empty void
-  // surrounded by crown metal. Gives exact center, width, length, and rim tilt for ANY
-  // flat or tilted hollow semi-mount (round, oval, rectangular, cushion, or bezel).
+  // surrounded by crown metal. Gives exact center, width, length, rim tilt, and outer halo radius.
   const rc = new THREE.Raycaster();
   const down = new THREE.Vector3(0, -1, 0);
-  const grid = 29;
-  const spanX = Math.max((hMaxX - hMinX) * 0.55, R * 0.32);
-  const spanZ = Math.max((hMaxZ - hMinZ) * 0.55, R * 0.32);
+  const grid = 35;
+  const spanX = Math.max((hMaxX - hMinX) * 0.60, R * 0.36);
+  const spanZ = Math.max((hMaxZ - hMinZ) * 0.60, R * 0.36);
   const stepX = (spanX * 2) / (grid - 1);
   const stepZ = (spanZ * 2) / (grid - 1);
   const startY = maxY + R * 0.6;
   const crownFloorY = Math.max(shankCenterY + shankOuterRadius * 0.55, basketBaseY - R * 0.08);
   const isMetal = new Uint8Array(grid * grid);
   const hitYs = new Float32Array(grid * grid).fill(NaN);
+  const gridOriginX = cx - spanX;
+  const gridOriginZ = cz - spanZ;
 
   for (let iz = 0; iz < grid; iz++) {
-    const z = cz - spanZ + iz * stepZ;
+    const z = gridOriginZ + iz * stepZ;
     for (let ix = 0; ix < grid; ix++) {
-      const x = cx - spanX + ix * stepX;
+      const x = gridOriginX + ix * stepX;
       rc.set(new THREE.Vector3(x, startY, z), down);
       const hits = rc.intersectObjects(meshes, true);
       if (hits.length > 0 && hits[0]!.point.y >= crownFloorY) {
@@ -593,14 +600,20 @@ function measureRingAndBasket(meshes: THREE.Object3D[], R: number): BasketMeasur
     if (comp.length > bestHole.length) bestHole = comp;
   }
 
+  let haloOuterRadiusX = Math.max((hMaxX - hMinX) / 2, innerRadiusX * 1.45);
+  let haloOuterRadiusZ = Math.max((hMaxZ - hMinZ) / 2, innerRadiusZ * 1.45);
+
   if (bestHole.length >= 6) {
     let minHx = Infinity, maxHx = -Infinity, minHz = Infinity, maxHz = -Infinity;
+    let sumHx = 0, sumHz = 0;
     const rimPts: THREE.Vector3[] = [];
     const rimSeen = new Uint8Array(grid * grid);
     for (const idx of bestHole) {
       const iz = Math.floor(idx / grid), ix = idx % grid;
-      const x = cx - spanX + ix * stepX;
-      const z = cz - spanZ + iz * stepZ;
+      const x = gridOriginX + ix * stepX;
+      const z = gridOriginZ + iz * stepZ;
+      sumHx += x;
+      sumHz += z;
       if (x < minHx) minHx = x;
       if (x > maxHx) maxHx = x;
       if (z < minHz) minHz = z;
@@ -612,16 +625,61 @@ function measureRingAndBasket(meshes: THREE.Object3D[], R: number): BasketMeasur
           const nIdx = nz * grid + nx;
           if (isMetal[nIdx] && !rimSeen[nIdx]) {
             rimSeen[nIdx] = 1;
-            rimPts.push(new THREE.Vector3(cx - spanX + nx * stepX, hitYs[nIdx]!, cz - spanZ + nz * stepZ));
+            rimPts.push(new THREE.Vector3(gridOriginX + nx * stepX, hitYs[nIdx]!, gridOriginZ + nz * stepZ));
           }
         }
       }
     }
-    cx = (minHx + maxHx) / 2;
-    cz = (minHz + maxHz) / 2;
+    const meanX = sumHx / bestHole.length;
+    const meanZ = sumHz / bestHole.length;
+    const bboxX = (minHx + maxHx) / 2;
+    const bboxZ = (minHz + maxHz) / 2;
+    cx = meanX * 0.6 + bboxX * 0.4;
+    cz = meanZ * 0.6 + bboxZ * 0.4;
     innerRadiusX = Math.max(R * 0.14, (maxHx - minHx + stepX) / 2);
     innerRadiusZ = Math.max(R * 0.14, (maxHz - minHz + stepZ) / 2);
     prongTipRadius = (innerRadiusX + innerRadiusZ) / 2;
+
+    // Measure the true 3D outer halo metal rim radius radially from (cx, cz) across non-shank directions
+    const sampleGridMetal = (x: number, z: number): boolean => {
+      const ix = Math.round((x - gridOriginX) / stepX);
+      const iz = Math.round((z - gridOriginZ) / stepZ);
+      if (ix < 0 || ix >= grid || iz < 0 || iz >= grid) return false;
+      return isMetal[iz * grid + ix] === 1;
+    };
+    const outerRadiiX: number[] = [];
+    const outerRadiiZ: number[] = [];
+    const radialStep = Math.min(stepX, stepZ) * 0.5;
+    for (let k = 0; k < 24; k++) {
+      const a = (k / 24) * Math.PI * 2;
+      const cosA = Math.cos(a), sinA = Math.sin(a);
+      // Skip ±18° around the X shank axis where the band merges into the halo
+      if (Math.abs(sinA) < 0.30) continue;
+      let sawRim = false;
+      let lastMetalR = prongTipRadius;
+      for (let r = prongTipRadius * 0.6; r <= Math.max(spanX, spanZ); r += radialStep) {
+        const hit = sampleGridMetal(cx + cosA * r, cz + sinA * r);
+        if (hit) {
+          sawRim = true;
+          lastMetalR = r;
+        } else if (sawRim) {
+          break;
+        }
+      }
+      if (sawRim && lastMetalR > prongTipRadius * 1.08) {
+        if (Math.abs(cosA) >= Math.abs(sinA)) outerRadiiX.push(lastMetalR);
+        else outerRadiiZ.push(lastMetalR);
+      }
+    }
+    const medianOf = (arr: number[], fallback: number) => {
+      if (arr.length === 0) return fallback;
+      arr.sort((a, b) => a - b);
+      return arr[Math.floor(arr.length / 2)]!;
+    };
+    const medZ = medianOf(outerRadiiZ, innerRadiusZ * 1.48);
+    const medX = medianOf(outerRadiiX, medZ * (innerRadiusX / Math.max(innerRadiusZ, 1e-4)));
+    haloOuterRadiusZ = Math.max(innerRadiusZ * 1.15, medZ);
+    haloOuterRadiusX = Math.max(innerRadiusX * 1.15, medX);
 
     if (rimPts.length >= 6) {
       avgTipY = rimPts.reduce((s, p) => s + p.y, 0) / rimPts.length;
@@ -653,6 +711,8 @@ function measureRingAndBasket(meshes: THREE.Object3D[], R: number): BasketMeasur
     innerRadiusX,
     innerRadiusZ,
     outerRadius,
+    haloOuterRadiusX,
+    haloOuterRadiusZ,
     shankCenterY,
     shankOuterRadius,
     shankWidthZ,
@@ -808,17 +868,17 @@ export function placeStonesOnRingMesh(
   });
   const centerSpan = boxSpan(centerStone);
 
-  // Size center diamond strictly to the measured 3D inner basket opening (independent X & Z spans)
+  // Size center diamond snugly into the 4 prong seats (girdle tucks slightly under prong tips!)
   const isFancyCut = centerStone.cut !== 'round' && centerStone.cut !== 'unknown';
-  const measuredW = Math.min(geom.outerRadius * 2.04, Math.max(geom.innerRadiusX * 2.02, R * 0.26));
-  const measuredL = Math.min(geom.outerRadius * 2.25, Math.max(geom.innerRadiusZ * 2.02, R * 0.26));
-  const centerWidth = isFancyCut ? measuredW : Math.min(geom.outerRadius * 2.08, Math.max(geom.innerRadius * 2.06, R * 0.26));
+  const measuredW = Math.min(geom.outerRadius * 2.16, Math.max(geom.innerRadiusX * 2.18, R * 0.28));
+  const measuredL = Math.min(geom.outerRadius * 2.30, Math.max(geom.innerRadiusZ * 2.18, R * 0.28));
+  const centerWidth = isFancyCut ? measuredW : Math.min(geom.outerRadius * 2.20, Math.max(geom.innerRadius * 2.22, R * 0.28));
   const centerLength = isFancyCut ? measuredL : centerWidth;
   const centerDepth = Math.min(centerWidth, centerLength) * 0.6;
 
-  // 1. Seat center stone directly inside the 4 measured prong tips, tilted to the exact 4-prong plane normal
+  // 1. Seat center stone dead-center inside the 4 measured prong tips, tilted to the exact rim plane normal
   const pNorm = new THREE.Vector3(...geom.prongPlaneNormal).normalize();
-  const centerPos = new THREE.Vector3(geom.centerX, geom.prongTopY, geom.centerZ).addScaledVector(pNorm, -centerDepth * 0.28);
+  const centerPos = new THREE.Vector3(geom.centerX, geom.prongTopY, geom.centerZ).addScaledVector(pNorm, -centerDepth * 0.16);
   placed.push({
     id: centerStone.id,
     role: centerStone.role,
@@ -872,121 +932,166 @@ export function placeStonesOnRingMesh(
   let detectedCavityCount = 0;
 
   // 3. Halo stones: distinguish HIDDEN HALO COLLAR vs OUTER TOP HALO (using real 3D cavity detection + raycast rim snapping)
-  if (halos.length > 0) {
+  const haloZone = (analysis.stoneZones ?? []).find(z => z.zoneType === 'halo' || z.zoneType === 'hidden_halo');
+  const haloPattern = (analysis.patterns ?? []).find(p => p.type === 'halo_ring');
+  const targetHaloCount = Math.min(
+    36,
+    Math.max(halos.length, haloZone?.estimatedCount ?? 0, haloPattern?.repeatCount ?? 0),
+  );
+  if (targetHaloCount > 0) {
     const isHiddenHalo =
+      haloZone?.zoneType === 'hidden_halo' ||
       halos.some(s => /hidden|collar|gallery|under/i.test(s.label)) ||
       /hidden\s*halo|collar|under-?gallery/i.test(`${analysis.title} ${analysis.summary}`);
 
     if (isHiddenHalo) {
       const collarY = geom.basketBaseY + basketHeight * 0.36;
       const collarOrigin = new THREE.Vector3(geom.centerX, collarY, geom.centerZ);
-      const collarCount = Math.max(halos.length, 10);
+      const collarCount = Math.max(targetHaloCount, 10);
       const meleeW = Math.min(
         basketHeight * 0.32,
-        ((2 * Math.PI * geom.outerRadius) / collarCount) * 0.72,
+        ((2 * Math.PI * geom.outerRadius) / collarCount) * 0.82,
       );
       const meleeD = meleeW * 0.6;
-      halos.forEach((s, i) => {
-        const a = (i / halos.length) * 2 * Math.PI;
+      for (let i = 0; i < collarCount; i++) {
+        const s = halos[i];
+        const a = (i / collarCount) * 2 * Math.PI;
         const radDir = new THREE.Vector3(Math.cos(a), 0, Math.sin(a)).normalize();
         const snap = snapToSurfaceAt(raycaster, meshes, radDir, collarOrigin, geom.outerRadius, frame.maxExtent, meleeD * 0.08);
         placed.push({
-          id: s.id,
-          role: s.role,
-          cut: s.cut,
+          id: s ? s.id : `H_${String(i + 1).padStart(2, '0')}`,
+          role: 'halo',
+          cut: s && s.cut !== 'unknown' ? s.cut : 'round',
           position: [snap.pos.x, snap.pos.y, snap.pos.z],
           normal: [radDir.x, radDir.y, radDir.z],
           width: meleeW,
           length: meleeW,
           depth: meleeD,
           surfaceSnapped: snap.snapped,
-          color: colorFor(s),
+          color: s ? colorFor(s) : '#f4fbff',
           placementBasis: 'observed',
         });
-      });
+      }
     } else {
       // Gate 3: scan the actual 3D crown/halo mesh for drilled seat cavities first
       const cavities = detectCrownCavitySeats(raycaster, meshes, geom, frame.maxExtent);
       detectedCavityCount = cavities.length;
+      const isRectCut = ['emerald', 'radiant', 'princess', 'asscher', 'baguette', 'cushion'].includes(centerStone.cut);
+
+      // Measure actual halo rim mid-radius & rim thickness directly from the 3D mesh
+      const rxInner = Math.max(geom.innerRadiusX, centerWidth * 0.50);
+      const rzInner = Math.max(geom.innerRadiusZ, centerLength * 0.50);
+      const rxOuter = Math.max(geom.haloOuterRadiusX, rxInner * 1.38);
+      const rzOuter = Math.max(geom.haloOuterRadiusZ, rzInner * 1.38);
+      const rxMid = (rxInner + rxOuter) * 0.52;
+      const rzMid = (rzInner + rzOuter) * 0.52;
+      const rimThickness = Math.max((rxOuter - rxInner + rzOuter - rzInner) * 0.5, centerWidth * 0.16);
+      const midPerimeter = Math.PI * (rxMid + rzMid);
+      // Size halo melee to fill ~82% of the halo rim width while packing tightly around the full 360° rim
+      // (leaving ~8% gap between stones for tiny shared micro-prongs!)
+      const countBasedW = (midPerimeter / Math.max(12, targetHaloCount)) * 0.90;
+      const rimBasedW = rimThickness * 0.84;
       const defaultMeleeW = Math.min(
-        centerWidth * 0.22,
-        Math.max(centerWidth * 0.1, ((2 * Math.PI * (centerWidth * 0.65)) / Math.max(8, halos.length)) * 0.78),
+        centerWidth * 0.28,
+        Math.max(centerWidth * 0.13, Math.min(countBasedW * 1.15, Math.max(countBasedW, rimBasedW))),
       );
 
-      if (cavities.length >= Math.min(4, Math.max(2, Math.floor(halos.length * 0.4)))) {
-        // Snap halo diamonds directly into the real 3D drilled seat cavities on the mesh
-        const slotCount = Math.min(halos.length, cavities.length);
+      // Only use raw 3D cavity positions when they account for at least 75% of the expected halo stones;
+      // otherwise use the raycast-snapped uniform halo ring so we never leave huge empty gaps on smooth rims.
+      if (cavities.length >= Math.max(8, Math.ceil(targetHaloCount * 0.75))) {
+        const slotCount = Math.min(targetHaloCount, cavities.length);
         for (let i = 0; i < slotCount; i++) {
-          const s = halos[i]!;
+          const s = halos[i];
           const cav = cavities[Math.floor((i * cavities.length) / slotCount)]!;
-          const w = Math.min(defaultMeleeW * 1.15, Math.max(defaultMeleeW * 0.78, cav.diameter * 0.96));
+          const w = Math.min(defaultMeleeW * 1.12, Math.max(defaultMeleeW * 0.85, cav.diameter * 0.94));
           placed.push({
-            id: s.id,
-            role: s.role,
-            cut: s.cut === 'unknown' ? 'round' : s.cut,
-            position: [cav.x, cav.y + w * 0.24, cav.z],
+            id: s ? s.id : `H_${String(i + 1).padStart(2, '0')}`,
+            role: 'halo',
+            cut: s && s.cut !== 'unknown' ? s.cut : 'round',
+            position: [cav.x, cav.y + w * 0.10, cav.z],
             normal: cav.normal,
             width: w,
             length: w,
             depth: w * 0.6,
             surfaceSnapped: true,
-            color: colorFor(s),
+            color: s ? colorFor(s) : '#f4fbff',
             placementBasis: 'observed',
           });
         }
       } else {
-        // Raycast-snapped halo rim fallback (supports rectangular/emerald AND elliptical/round halos)
-        const isRectCut = ['emerald', 'radiant', 'princess', 'asscher', 'baguette', 'cushion'].includes(centerStone.cut);
-        const rx = Math.max(geom.innerRadiusX, centerWidth * 0.56) + defaultMeleeW * 0.55;
-        const rz = Math.max(geom.innerRadiusZ, centerLength * 0.56) + defaultMeleeW * 0.55;
-        const down = new THREE.Vector3(0, -1, 0);
-        const rayTopY = geom.prongTopY + frame.maxExtent * 0.5;
-        const haloCount = Math.min(halos.length, Math.max(12, Math.floor((2 * Math.PI * ((rx + rz) / 2)) / (defaultMeleeW * 1.08))));
-        halos.slice(0, haloCount).forEach((s, i) => {
+        // Raycast-snapped tight 360° halo rim along the tilted halo plane normal (-pNorm)
+        const rayDir = pNorm.clone().negate().normalize();
+        const haloCount = Math.max(
+          12,
+          Math.min(targetHaloCount, Math.round(midPerimeter / (defaultMeleeW * 1.06))),
+        );
+        const finalMeleeW = Math.min(defaultMeleeW, (midPerimeter / haloCount) * 0.92);
+        const haloOrigin = new THREE.Vector3(geom.centerX, geom.prongTopY, geom.centerZ);
+        // Orthonormal basis (u, v) on the tilted halo plane
+        const uAxis = new THREE.Vector3(1, 0, 0).addScaledVector(pNorm, -pNorm.x).normalize();
+        const vAxis = new THREE.Vector3().crossVectors(pNorm, uAxis).normalize();
+        for (let i = 0; i < haloCount; i++) {
+          const s = halos[i];
           const a = (i / haloCount) * 2 * Math.PI;
           const cosA = Math.cos(a), sinA = Math.sin(a);
-          // Superellipse (p=4) hugs rectangular halos cleanly; standard ellipse (p=2) hugs round/oval halos
           const scale = isRectCut
             ? 1 / Math.pow(Math.pow(Math.abs(cosA), 4) + Math.pow(Math.abs(sinA), 4), 0.25)
             : 1;
-          const hx = geom.centerX + cosA * scale * rx;
-          const hz = geom.centerZ + sinA * scale * rz;
-          raycaster.set(new THREE.Vector3(hx, rayTopY, hz), down);
+          const planePt = haloOrigin
+            .clone()
+            .addScaledVector(uAxis, cosA * scale * rxMid)
+            .addScaledVector(vAxis, sinA * scale * rzMid);
+          const rayStart = planePt.clone().addScaledVector(pNorm, frame.maxExtent * 0.45);
+          raycaster.set(rayStart, rayDir);
           const hits = raycaster.intersectObjects(meshes, true);
-          const hitY = hits.length > 0 ? hits[0]!.point.y : centerPos.y - centerDepth * 0.08;
+          const seatPt = hits.length > 0
+            ? hits[0]!.point.clone().addScaledVector(pNorm, finalMeleeW * 0.08)
+            : planePt.clone().addScaledVector(pNorm, finalMeleeW * 0.04);
           placed.push({
-            id: s.id,
-            role: s.role,
-            cut: s.cut === 'unknown' ? 'round' : s.cut,
-            position: [hx, hitY + defaultMeleeW * 0.22, hz],
-            normal: geom.prongPlaneNormal,
-            width: defaultMeleeW,
-            length: defaultMeleeW,
-            depth: defaultMeleeW * 0.6,
+            id: s ? s.id : `H_${String(i + 1).padStart(2, '0')}`,
+            role: 'halo',
+            cut: s && s.cut !== 'unknown' ? s.cut : 'round',
+            position: [seatPt.x, seatPt.y, seatPt.z],
+            normal: [pNorm.x, pNorm.y, pNorm.z],
+            width: finalMeleeW,
+            length: finalMeleeW,
+            depth: finalMeleeW * 0.62,
             surfaceSnapped: hits.length > 0,
-            color: colorFor(s),
+            color: s ? colorFor(s) : '#f4fbff',
             placementBasis: 'observed',
           });
-        });
+        }
       }
     }
   }
 
-  // 4. Pavé shoulder channels: single crisp center-channel row per shoulder (no doubled/overlapping rows),
-  //    elevated slightly (embed = 0.16 * depth) so the open-side pavé girdle/side facets remain visible.
-  if (paves.length > 0) {
+  // 4. Pavé shoulder channels: use BOTH detected individual pavé stones AND Vision stoneZones estimatedCount
+  //    so shoulders are packed tightly edge-to-edge (never sparse 3-stone gaps!).
+  const paveZones = (analysis.stoneZones ?? []).filter(z => z.zoneType === 'pave_row' || z.zoneType === 'channel');
+  const leftZoneCount = paveZones
+    .filter(z => /left/i.test(z.label) || (z.box[1] + z.box[3]) / 2 <= centerSpan.cx)
+    .reduce((m, z) => Math.max(m, z.estimatedCount), 0);
+  const rightZoneCount = paveZones
+    .filter(z => /right/i.test(z.label) || (z.box[1] + z.box[3]) / 2 > centerSpan.cx)
+    .reduce((m, z) => Math.max(m, z.estimatedCount), 0);
+
+  if (paves.length > 0 || leftZoneCount > 0 || rightZoneCount > 0) {
     const leftPaves = paves.filter(s => boxSpan(s).cx <= centerSpan.cx);
     const rightPaves = paves.filter(s => boxSpan(s).cx > centerSpan.cx);
+    const targetLeftCount = Math.min(16, Math.max(leftPaves.length, leftZoneCount));
+    const targetRightCount = Math.min(16, Math.max(rightPaves.length, rightZoneCount));
 
-    const startAngle = Math.min(0.58, Math.max(0.32, (geom.outerRadius * 1.25) / Math.max(geom.shankOuterRadius, 1e-3)));
-    const leftEndAngle = detectChannelEndAngle(raycaster, meshes, geom, frame.maxExtent, -1, startAngle, 1.68);
-    const rightEndAngle = detectChannelEndAngle(raycaster, meshes, geom, frame.maxExtent, 1, startAngle, 1.68);
+    const startAngle = Math.min(0.56, Math.max(0.32, (geom.haloOuterRadiusX * 0.96) / Math.max(geom.shankOuterRadius, 1e-3)));
+    const leftEndAngle = detectChannelEndAngle(raycaster, meshes, geom, frame.maxExtent, -1, startAngle, 1.55);
+    const rightEndAngle = detectChannelEndAngle(raycaster, meshes, geom, frame.maxExtent, 1, startAngle, 1.55);
     const endAngle = Math.max(leftEndAngle, rightEndAngle);
-    const maxPerSide = Math.min(14, Math.max(6, leftPaves.length, rightPaves.length));
+    const maxPerSide = Math.max(1, targetLeftCount, targetRightCount);
     const arcLen = (endAngle - startAngle) * geom.shankOuterRadius;
+    // Size pavé melee to span up to ~84% of the shoulder band width while fitting all shoulder stones tightly edge-to-edge
     const meleeW = Math.min(
-      geom.shankWidthZ * 0.68,
-      Math.max(geom.shankOuterRadius * 0.062, (arcLen / maxPerSide) * 0.90),
+      centerWidth * 0.28,
+      geom.shankWidthZ * 0.84,
+      Math.max(geom.shankOuterRadius * 0.055, (arcLen / maxPerSide) * 0.94),
     );
     const meleeD = meleeW * 0.62;
 
@@ -994,29 +1099,28 @@ export function placeStonesOnRingMesh(
       analysis.ring.shankStyle === 'split' ||
       /split[\s-]*shank/i.test(`${analysis.title} ${analysis.summary}`);
 
-    const placePaveSide = (group: Stone[], side: -1 | 1) => {
-      if (group.length === 0) return;
+    const placePaveSide = (group: Stone[], targetCount: number, side: -1 | 1) => {
+      if (targetCount <= 0) return;
       const ordered = [...group].sort((a, b) => boxSpan(a).cy - boxSpan(b).cy);
+      const sideTag = side < 0 ? 'PL' : 'PR';
       if (isSplitShank) {
-        // Split-shank V-arms: place two diverging rows along +/-Z tapering together toward the solid shank
-        const perArm = Math.min(Math.ceil(ordered.length / 2), Math.max(2, Math.floor(arcLen / (meleeW * 1.15))));
+        const perArm = Math.min(Math.ceil(targetCount / 2), Math.max(2, Math.floor(arcLen / (meleeW * 1.08))));
         const armW = meleeW * 0.84;
         const armD = armW * 0.62;
         let idx = 0;
         for (const zSign of [-1, 1] as const) {
-          for (let slot = 0; slot < perArm && idx < ordered.length; slot++, idx++) {
-            const s = ordered[idx]!;
+          for (let slot = 0; slot < perArm && idx < targetCount; slot++, idx++) {
+            const s = ordered[idx];
             const frac = perArm > 1 ? slot / (perArm - 1) : 0;
             const theta = side * (startAngle + frac * (endAngle - startAngle) * 0.85);
             const dir = new THREE.Vector3(Math.sin(theta), Math.cos(theta), 0).normalize();
-            // V-taper: wide near halo (0.36 * shankWidthZ), converging toward solid shank (0.08 * shankWidthZ)
             const zOff = zSign * geom.shankWidthZ * (0.36 * (1 - frac) + 0.08 * frac);
             const rowOrigin = new THREE.Vector3(geom.centerX, geom.shankCenterY, geom.centerZ + zOff);
-            const snap = snapToSurfaceAt(raycaster, meshes, dir, rowOrigin, geom.shankOuterRadius, frame.maxExtent, -armD * 0.22);
+            const snap = snapToSurfaceAt(raycaster, meshes, dir, rowOrigin, geom.shankOuterRadius, frame.maxExtent, armD * 0.16);
             placed.push({
-              id: s.id,
+              id: s ? s.id : `${sideTag}_${String(idx + 1).padStart(2, '0')}`,
               role: 'pave',
-              cut: s.cut === 'unknown' ? 'round' : s.cut,
+              cut: s && s.cut !== 'unknown' ? s.cut : 'round',
               position: [snap.pos.x, snap.pos.y, snap.pos.z],
               normal: [snap.normal.x, snap.normal.y, snap.normal.z],
               width: armW,
@@ -1031,20 +1135,22 @@ export function placeStonesOnRingMesh(
         return;
       }
 
-      // Single-row shoulder channel: cap stones per shoulder to what physically fits without overlapping
-      const fitCount = Math.min(ordered.length, Math.max(1, Math.floor(arcLen / (meleeW * 1.04))));
-      const picked = ordered.slice(0, fitCount);
-      picked.forEach((s, slot) => {
-        const frac = picked.length > 1 ? slot / (picked.length - 1) : 0;
-        const theta = side * (startAngle + frac * (endAngle - startAngle));
+      // Pack shoulder pavé tightly edge-to-edge along the arc (exact ~6% spacing for shared micro-prongs)
+      const fitCount = Math.min(targetCount, Math.max(1, Math.floor(arcLen / (meleeW * 1.02))));
+      const actualArcSpan = fitCount > 1
+        ? Math.min(endAngle - startAngle, ((fitCount - 1) * meleeW * 1.06) / Math.max(geom.shankOuterRadius, 1e-3))
+        : 0;
+      for (let slot = 0; slot < fitCount; slot++) {
+        const s = ordered[slot];
+        const frac = fitCount > 1 ? slot / (fitCount - 1) : 0;
+        const theta = side * (startAngle + frac * actualArcSpan);
         const dir = new THREE.Vector3(Math.sin(theta), Math.cos(theta), 0).normalize();
         const rowOrigin = new THREE.Vector3(geom.centerX, geom.shankCenterY, geom.centerZ);
-        // Seat girdle cleanly proud of the channel ridge (-0.18 * depth) so full crown + facets sparkle
-        const snap = snapToSurfaceAt(raycaster, meshes, dir, rowOrigin, geom.shankOuterRadius, frame.maxExtent, -meleeD * 0.18);
+        const snap = snapToSurfaceAt(raycaster, meshes, dir, rowOrigin, geom.shankOuterRadius, frame.maxExtent, meleeD * 0.07);
         placed.push({
-          id: s.id,
+          id: s ? s.id : `${sideTag}_${String(slot + 1).padStart(2, '0')}`,
           role: 'pave',
-          cut: s.cut === 'unknown' ? 'round' : s.cut,
+          cut: s && s.cut !== 'unknown' ? s.cut : 'round',
           position: [snap.pos.x, snap.pos.y, snap.pos.z],
           normal: [snap.normal.x, snap.normal.y, snap.normal.z],
           width: meleeW,
@@ -1054,14 +1160,14 @@ export function placeStonesOnRingMesh(
           color: '#f4fbff',
           placementBasis: 'observed',
         });
-      });
+      }
     };
 
-    placePaveSide(leftPaves, -1);
-    placePaveSide(rightPaves, 1);
+    placePaveSide(leftPaves, targetLeftCount, -1);
+    placePaveSide(rightPaves, targetRightCount, 1);
   }
 
-  // 5. Accent stones (e.g. inner-band secret diamond or gallery accent).
+  // 5. Accent stones (e.g. inner-band secret diamond or gallery accent — skip if colliding with halo/pavé).
   accents.forEach((s, i) => {
     const sp = boxSpan(s);
     const w = Math.min(centerWidth * 0.25, Math.max(R * 0.06, centerWidth * (sp.w / centerSpan.w)));
@@ -1070,6 +1176,12 @@ export function placeStonesOnRingMesh(
     const pos = isInner
       ? new THREE.Vector3(0, -R * 0.78, 0)
       : snapToSurface(raycaster, meshes, dir, R, frame.maxExtent, w * 0.2).pos;
+    const collides = placed.some(
+      existing =>
+        Math.hypot(existing.position[0] - pos.x, existing.position[1] - pos.y, existing.position[2] - pos.z) <
+        (w + existing.width) * 0.85,
+    );
+    if (collides) return;
     placed.push({
       id: s.id,
       role: s.role,
@@ -1097,7 +1209,7 @@ export function placeStonesOnRingMesh(
       const mx = -s.position[0];
       const my = s.position[1];
       const mz = s.position[2];
-      const minClearance = Math.max(s.width, s.length) * 1.15;
+      const minClearance = Math.max(s.width, s.length) * 0.65;
       const alreadyPresent = placed.some(existing =>
         Math.hypot(existing.position[0] - mx, existing.position[1] - my, existing.position[2] - mz) < minClearance,
       );

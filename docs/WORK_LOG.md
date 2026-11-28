@@ -244,3 +244,56 @@ their provenance or claim that their outputs meet production requirements.
   2. Raised `detectCrownCavitySeats()` depth threshold to `>= 1.2%` of ring extent and restricted cavities to the halo radial band (`1.05 * innerRadius .. 1.85 * outerRadius`), so smooth halo rims cleanly snap a full halo ring proud on top of the metal rim.
   3. Added dynamic split-shank V-arm pavé placement (`shankStyle === 'split'`), placing two diverging `±Z` rows directly onto the upper and lower split-shank V-arms instead of the empty central V-gap.
 - **Verification:** `npm run check` passed (`21/21` test files, `78/78` tests). Re-ran `run_gate3_and_cad.ts`: `01_classic_round_solitaire` now seats **36/36 surface-snapped stones** (center + full circular halo + dual split-shank V-arm rows, `overlaps=0`, `floating=0`, `gate3Pass=true`) into both `05_vendor_master.3dm` (`10.1 MB`) and `07_8angle_contact_sheet.png`.
+
+
+## 2026-11-28 09:43 IST — Live Web Studio fixes (Vercel `zod`, Colab `HF_TOKEN`, auto Rose Gold, flush pavé & full halo)
+
+- **Vercel build fix:** Added `zod` to `apps/web/package.json`, relaxed `engines.node` to `>=20` in `package.json`, and added `/*turbopackIgnore: true*/` to `flux-verify/route.ts`. Verified `npm run build` passes cleanly across all 26 routes.
+- **Colab `HF_TOKEN` fallback:** Updated `scripts/colab/trellis2_worker.py` to auto-load `/content/.hf_token` into `HF_TOKEN`/`HUGGING_FACE_HUB_TOKEN` when not already set in env.
+- **3D Viewer & Placement fixes from live `ring_diamond_rose_gold_solitaire` test:**
+  - Added `inferInitialMetalPreset()` in `apps/web/src/components/MetalViewer.tsx` so Rose Gold / Yellow Gold / White Gold rings auto-select their true alloy color from Vision analysis (preserving `Original PBR` for two-tone rings).
+  - Updated `apps/web/src/lib/reconstruction/stone-placement.ts` so raw 3D cavity snapping only overrides the uniform raycast-snapped halo ring when cavities cover `>= 75%` of detected halo stones (preventing 5 stray depressions from leaving gaps on smooth rims), capped pavé melee size (`<= 0.20 * centerWidth`, `<= 0.54 * shankWidthZ`), and embedded shoulder pavé flush inward (`+0.18 * depth`).
+- **Verification:** `npm run check` passed (`21/21` test files, `78/78` tests, `0` type errors).
+
+
+## 2026-11-28 09:52 IST — Tight edge-to-edge halo & pavé packing from Vision `stoneZones[].estimatedCount`
+
+- **Root cause found in `577adcad` (`ring_diamond_rose_gold_solitaire.jpg`):** `analysis.json` showed Vision accurately reported `Z001.estimatedCount = 24` (halo), `Z002.estimatedCount = 11` (left pavé), `Z003.estimatedCount = 10` (right pavé), and `P001.repeatCount = 24`, while the `gemini-3.5-flash-lite` fallback only drew ~4 individual halo boxes and ~3 boxes per shoulder in `analysis.stones`. `stone-placement.ts` was only placing `analysis.stones.length`, leaving huge gaps.
+- **Fix (`apps/web/src/lib/reconstruction/stone-placement.ts`):** Updated halo and shoulder pavé placement to derive target stone counts from `Math.max(detectedStones.length, zone.estimatedCount, pattern.repeatCount)`, size halo melee tightly around the measured rim circumference (`circumference / count * 0.90`), and pack shoulder pavé edge-to-edge (`arcSpan` bounded by stone count and tight spacing) instead of stretching a few stones across the whole shoulder.
+- **Verification:** `npm run check` passed (`tsc --noEmit` 0 errors; `21/21` test files, `78/78` tests). Live refresh verification in local Web Studio (`http://127.0.0.1:3100`) is next.
+
+
+## 2026-11-28 10:08 IST — Visual-verified fix for center centering, full 360° halo, full-width shoulder pavé & shared micro-prong beads
+
+- **Root causes caught from live screenshot (`577adcad` / `ring_diamond_rose_gold_solitaire.jpg`):**
+  1. `MetalViewer.tsx` hid any stone with `placementBasis === 'inferred_3d_mirror'` when `mirrorOccluded === false` (both sides visible), hiding 19 of 24 zone-filled halo stones and 15 of 21 pavé stones!
+  2. Halo ring raycasting used vertical `(0, -1, 0)` instead of `-prongPlaneNormal` and didn't measure the actual 3D outer halo rim radius, while shoulder pavé was capped at `0.64 * shankWidthZ` (too narrow) and had no shared micro-prong beads.
+- **Fixes (`apps/web/src/lib/reconstruction/stone-placement.ts`, `apps/web/src/components/MetalViewer.tsx`):**
+  - Tagged visible zone-filled halo & pavé stones `placementBasis: 'observed'` (reserving `'inferred_3d_mirror'` strictly for Step 6 occluded-side mirroring).
+  - Upgraded `measureRingAndBasket()` to a `35×35` grid with blended hole centroid + bbox centering, radial outer halo rim measurement (`haloOuterRadiusX`/`Z`), snugger 4-prong center sizing (`innerRadius * 2.22`, `-0.16 * depth`), full 360° halo raycasting along `-prongPlaneNormal` at measured rim mid-radius, and wider shoulder pavé (`0.84 * shankWidthZ`).
+  - Added dynamic `InstancedMesh` shared micro-prong metal beads (`e.material`, safe disposal guard) between every adjacent pair of halo and shoulder pavé diamonds in `MetalViewer.tsx`.
+- **Visual & automated verification:** Rendered [verify_8angle.png](file:///C:/Users/25002/Desktop/Jewel/artifacts/web-lab/sessions/577adcad-3d26-4695-b9f2-3a8136821487/verify_render/07_8angle_contact_sheet.png) via `scripts/utilities/verify_session_placement.ts` + `render_8angle_sheet.mjs`: confirmed center diamond dead-center gripping all 4 prongs symmetrically, all 22 halo diamonds packed tightly 360° around the rim, and 14 full-width shoulder pavé stones (`floating: 0`).
+
+
+## 2026-11-28 10:35 IST — Tighter shoulder pavé + 4-corner micro-prongs, auto-morphing center head & click-to-color side diamonds
+
+- **Shoulder pavé precision (`apps/web/src/lib/reconstruction/stone-placement.ts`):** Tightened shoulder pavé arc span (`(fitCount - 1) * meleeW * 1.06`) starting closer to the halo rim (`haloOuterRadiusX * 0.96`), raised pavé crown seating (`seatEmbed = meleeD * 0.07`), and filtered stray `accent` detections colliding with placed halo/pavé stones.
+- **Auto-morphing Center Head (`apps/web/src/components/MetalViewer.tsx`):** Selecting any cut in `Center Shape + Head` now automatically swaps BOTH the center diamond AND its shape-matched prongs/V-prongs/gallery basket (`buildAdaptiveHeadGroup`) anchored at the measured 3D center seat, tilt normal, size, and active metal alloy (with live `Prong/V-Prong` vs `Contoured Bezel`, `4/6 prongs`, and rotation controls).
+- **Click-to-select side diamonds (color only) & 4-corner micro-prongs (`apps/web/src/components/MetalViewer.tsx`):** Added 3D raycast click-to-select (plus Shift+click multi-select and `Select All Side Pavé` / `Select All Halo`) with a glowing selection ring and instant gemstone color swatches (shape locked), plus end-cap micro-prong beads on the first & last shoulder pavé stones.
+
+
+## 2026-11-28 11:00 IST — Option 2: Vision-Driven Parametric Modular Ring Engine & Live Studio
+
+- **Parametric Ring DNA (`apps/web/src/lib/parametric/ring-dna.ts`):** Built typed `ParametricRingDNA` schema and `extractRingDNAFromAnalysis()` converting Vision analysis (center cut/size, halo zone count, shoulder pavé count, shank style, two-tone alloys, US/EU millimeter inner bore) into a live-editable parametric specification (`provenance: 'parametric_modular_from_vision'`).
+- **Modular Parametric 3D Ring Engine (`apps/web/src/lib/parametric/ring-builder.ts` + `ring-builder.test.ts`):** Built millimeter-scale 3D parametric synthesis with separated `Parametric_Metal_Assembly` and `Parametric_Gemstones` (MIT GLSL diamond tracer + PBR export fallback):
+  - **Full Center + Halo Contour Morphing:** Switching center cut across all 9 cuts (`round`, `oval`, `cushion`, `princess`, `emerald`, `radiant`, `pear`, `marquise`, `heart`) morphs the center diamond, prongs/V-prongs/bezel, gallery basket, **contoured halo metal rim (`Halo_Rim_<cut>`)**, and halo diamond path together in real time with zero leftover baked round metal.
+  - **Shape-Fitted Halo & Side Stone Prongs:** Supports 6 side/halo stone cuts (`round`, `princess`, `baguette`, `marquise`, `pear`, `oval`) with automatic shape-matched prongs (4-corner beads for round/oval, crisp corner/bar prongs for princess/baguette, tip V-prongs + side beads for marquise/pear) across `straight`, `tapered`, `cathedral`, and `split` shanks.
+- **Interactive Parametric Studio (`apps/web/src/components/ParametricRingStudio.tsx`, `apps/web/src/app/page.tsx`):** Wired into Step 1 (`Open Parametric 3D Customizer`) and Step 3 (`Parametric Modular CAD` / `Neural TRELLIS.2 Mesh` toggle) with click-to-color side/halo diamonds, two-tone metal selectors, exact mm US 4–12 sizing, and GLB / watertight mm STL / DNA JSON downloads. Preserved the existing Colab `TRELLIS.2` neural pipeline intact.
+
+
+## 2026-11-28 11:08 IST — Hybrid Surgical Crown-Swap & Side-Stone Shape/Prong Morph directly on `TRELLIS.2` 3D Mesh
+
+- **Hybrid Crown Surgery (`apps/web/src/components/MetalViewer.tsx`, `apps/web/src/lib/parametric/ring-builder.ts`):**
+  - Exported `buildContouredHaloGroup()` and `addFittedMeleeProngs()` from `ring-builder.ts`.
+  - In `MetalViewer.tsx` (default Step 3 tab whenever a `TRELLIS.2` mesh is available): cached each `TRELLIS.2` mesh's untouched `originalIndex` buffer. When the user changes **Center Shape + Head** (e.g. `Round → Heart / Pear / Emerald / Marquise`), surgically masks out ONLY the baked round crown triangles inside the crown cylinder (preserving 100% of the realistic `TRELLIS.2` sculpted shank & shoulders, and restoring the untouched mesh when set back to `Detected Original`), and mounts the morphing **Center Head + Contoured Halo Metal Rim + Halo Diamonds + Shape-Fitted Micro-Prongs** in the exact crown socket!
+  - Added **Side Diamond Shape** selector (`round`, `princess`, `baguette`, `marquise`, `pear`, `oval`) directly on the `TRELLIS.2` mesh with automatic `addFittedMeleeProngs()` re-fitting and 3D click-to-color across both halo and shoulder stones.
