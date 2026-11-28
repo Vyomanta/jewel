@@ -297,3 +297,11 @@ their provenance or claim that their outputs meet production requirements.
   - Exported `buildContouredHaloGroup()` and `addFittedMeleeProngs()` from `ring-builder.ts`.
   - In `MetalViewer.tsx` (default Step 3 tab whenever a `TRELLIS.2` mesh is available): cached each `TRELLIS.2` mesh's untouched `originalIndex` buffer. When the user changes **Center Shape + Head** (e.g. `Round → Heart / Pear / Emerald / Marquise`), surgically masks out ONLY the baked round crown triangles inside the crown cylinder (preserving 100% of the realistic `TRELLIS.2` sculpted shank & shoulders, and restoring the untouched mesh when set back to `Detected Original`), and mounts the morphing **Center Head + Contoured Halo Metal Rim + Halo Diamonds + Shape-Fitted Micro-Prongs** in the exact crown socket!
   - Added **Side Diamond Shape** selector (`round`, `princess`, `baguette`, `marquise`, `pear`, `oval`) directly on the `TRELLIS.2` mesh with automatic `addFittedMeleeProngs()` re-fitting and 3D click-to-color across both halo and shoulder stones.
+
+
+## 2026-11-28 19:35 IST — Vercel deployment (`jewel-puce-ten.vercel.app`) & 1-Cell Direct Colab L4 Worker
+
+- **Vercel build & runtime fixes (`apps/web/package.json`, `apps/web/tsconfig.json`, `apps/web/src/lib/store.ts`, `apps/web/src/app/api/colab/route.ts`):**
+  - Added `typescript` & `@types/node` to `apps/web/package.json` and excluded `src/**/*.test.ts` from `apps/web/tsconfig.json` — deployed live at `https://jewel-puce-ten.vercel.app/`.
+  - Updated `store.ts` to default `ARTIFACT_ROOT` to `/tmp/jewel-web-lab` on Vercel (`process.env.VERCEL`) and read `JEWEL_BRIDGE_TOKEN` from env; updated `/api/colab` to update `relay-status.json` on `claim`/`heartbeat` so the **Colab L4 Connected** badge lights up automatically.
+- **1-Cell Colab Worker (`scripts/colab/vercel_worker_cell.py`):** Self-contained Colab cell that mounts Drive, restores cached `TRELLIS.2` env, loads `HF_TOKEN` + `JEWEL_BRIDGE_TOKEN` from Colab Secrets, and polls `https://jewel-puce-ten.vercel.app/api/colab` directly with no local laptop relay needed. (Note: upgrading `store.ts` from `/tmp` to Vercel Blob is the recommended next step for multi-instance persistence.)

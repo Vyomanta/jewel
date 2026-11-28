@@ -4,7 +4,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import {z} from 'zod';
 import {body} from '@/lib/http';
-import {assetUrl,bridgeToken,getJob,getSession,hash,jobPath,jobs,locked,saveJob,saveSession,sessionDir} from '@/lib/store';
+import {assetUrl,atomicJson,bridgeToken,getJob,getSession,hash,jobPath,jobs,locked,root,saveJob,saveSession,sessionDir} from '@/lib/store';
 import {nextRelayJob} from '@/lib/relay-queue';
 export const runtime='nodejs';
 function cors(request:Request){
@@ -18,9 +18,17 @@ export async function POST(request:Request){
   try{
     headers=cors(request);const token=await bridgeToken(),provided=request.headers.get('x-jewel-token')??'';
     if(provided.length!==token.length||!timingSafeEqual(Buffer.from(provided),Buffer.from(token)))return Response.json({error:'Invalid local bridge token.'},{status:401,headers});
-    const payload=z.object({action:z.enum(['claim','progress','chunk','complete','failed']),jobId:z.string().uuid().optional(),sessionId:z.string().uuid().optional(),leaseId:z.string().uuid().optional(),stage:z.string().max(200).optional(),data:z.string().max(500000).optional(),offset:z.number().int().min(0).optional(),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),report:z.record(z.string(),z.unknown()).optional(),processed:z.string().max(3_000_000).optional(),error:z.string().max(3000).optional()}).parse(await body(request,4*1024*1024));
+    const payload=z.object({action:z.enum(['heartbeat','claim','progress','chunk','complete','failed']),jobId:z.string().uuid().optional(),sessionId:z.string().uuid().optional(),leaseId:z.string().uuid().optional(),stage:z.string().max(200).optional(),data:z.string().max(500000).optional(),offset:z.number().int().min(0).optional(),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),report:z.record(z.string(),z.unknown()).optional(),processed:z.string().max(3_000_000).optional(),error:z.string().max(3000).optional()}).parse(await body(request,4*1024*1024));
+    const touchStatus=async(phase:'ready'|'processing',message:string)=>{
+      await atomicJson(path.join(root,'relay-status.json'),{phase,message,updatedAt:Date.now()/1000,mode:'automatic',scope:{}}).catch(()=>{});
+    };
+    if(payload.action==='heartbeat'){
+      await touchStatus('ready',payload.stage??'Colab L4 connected directly.');
+      return Response.json({ok:true},{headers});
+    }
     const result=await locked(async()=>{
       if(payload.action==='claim'){
+        await touchStatus('ready','Colab L4 connected and watching for uploads.');
         const all=await jobs();
         if(all.some(j=>j.status==='processing'&&j.startedAt&&Date.now()-Date.parse(j.startedAt)<600000))return {job:null,message:'A GPU job is already running.'};
         const job=nextRelayJob(all,{...(payload.jobId?{jobId:payload.jobId}:{}),...(payload.sessionId?{sessionId:payload.sessionId}:{})});

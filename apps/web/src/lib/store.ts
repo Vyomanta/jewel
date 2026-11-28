@@ -5,7 +5,8 @@ import type {LabSession,Job} from './lab-schema';
 import {SessionId} from './lab-schema';
 
 // Uploaded runtime artifacts belong outside the deployment's source-file trace.
-export const root=path.resolve(/* turbopackIgnore: true */ process.env.ARTIFACT_ROOT??path.join(process.cwd(),'../../artifacts/web-lab'));
+// On Vercel serverless, /var/task is read-only so default to /tmp/jewel-web-lab unless ARTIFACT_ROOT is configured.
+export const root=path.resolve(/* turbopackIgnore: true */ process.env.ARTIFACT_ROOT??(process.env.VERCEL?'/tmp/jewel-web-lab':path.join(process.cwd(),'../../artifacts/web-lab')));
 export const hash=(data:Buffer|string)=>createHash('sha256').update(data).digest('hex');
 export function sessionDir(id:string){SessionId.parse(id);return path.join(root,'sessions',id);}
 export function jobPath(id:string){SessionId.parse(id);return path.join(root,'jobs',`${id}.json`);}
@@ -31,6 +32,8 @@ export async function saveJob(j:Job){await atomicJson(jobPath(j.id),j);}
 export async function jobs(){await mkdir(path.join(root,'jobs'),{recursive:true});return Promise.all((await readdir(path.join(root,'jobs'))).filter(x=>x.endsWith('.json')).map(x=>readJson<Job>(path.join(root,'jobs',x))));}
 export const assetUrl=(id:string,name:string)=>`/api/assets/${id}/${encodeURIComponent(name)}`;
 export async function bridgeToken(){
+  const envToken=process.env.JEWEL_BRIDGE_TOKEN?.trim();
+  if(envToken)return envToken;
   await mkdir(root,{recursive:true});const p=path.join(root,'bridge-token');
   try {const f=await open(p,'wx');const token=randomBytes(32).toString('hex');await f.writeFile(token);await f.close();return token;}catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST')throw e;return (await readFile(p,'utf8')).trim();}
 }
