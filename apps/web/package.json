@@ -19,7 +19,8 @@
     "sharp": "0.35.5",
     "three": "0.187.0",
     "three-bvh-csg": "0.0.18",
-    "three-mesh-bvh": "0.9.7"
+    "three-mesh-bvh": "0.9.7",
+    "zod": "^4.0.0"
   },
   "devDependencies": {
     "@types/react": "19.3.0",

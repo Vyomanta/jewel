@@ -24,9 +24,9 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     const data = RequestSchema.parse(await body(request).catch(() => ({})));
     const dir = sessionDir(session.id);
 
-    const originalPng = await readFile(path.join(dir, 'reference.png'));
+    const originalPng = await readFile(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ dir, 'reference.png'));
     const semiFile = data.semimountFilename || 'semimount.png';
-    const semimountPng = await readFile(path.join(dir, semiFile));
+    const semimountPng = await readFile(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ dir, semiFile));
     const usedPrompt = data.prompt?.trim() || session.fluxSemimountPrompt || 'Metal-only semi-mount';
 
     const verdict = await verifySemimountImage(originalPng, semimountPng, usedPrompt);

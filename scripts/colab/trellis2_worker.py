@@ -27,6 +27,13 @@ os.environ["HF_HOME"] = "/content/hf-cache"
 os.environ["HUGGINGFACE_HUB_CACHE"] = "/content/hf-cache/hub"
 os.environ["OPENCV_IO_ENABLE_OPENEXR"] = "1"
 os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
+if not os.environ.get("HF_TOKEN"):
+    _tok_path = Path("/content/.hf_token")
+    if _tok_path.is_file():
+        _tok = _tok_path.read_text(encoding="utf-8").strip()
+        if _tok:
+            os.environ["HF_TOKEN"] = _tok
+            os.environ["HUGGING_FACE_HUB_TOKEN"] = _tok
 
 import numpy as np
 from PIL import Image
