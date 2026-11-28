@@ -1,0 +1,35 @@
+import {chromium} from '@playwright/test';
+import {mkdir,readFile,writeFile,cp} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
+import assert from 'node:assert/strict';
+const source='a70a5f1b-72e4-4455-a241-4f9e00c882c5',sid=randomUUID(),base='http://127.0.0.1:3100';
+const root=new URL('../../artifacts/web-lab/sessions/',import.meta.url);
+await cp(new URL(source+'/',root),new URL(sid+'/',root),{recursive:true});
+const original=JSON.parse(await readFile(new URL(source+'/session.json',root),'utf8'));
+const session=JSON.parse(JSON.stringify(original).replaceAll(source,sid));session.id=sid;
+await writeFile(new URL(sid+'/session.json',root),JSON.stringify(session));
+const blueprint=JSON.parse(await readFile(new URL(sid+'/blueprint.json',root),'utf8'));blueprint.sessionId=sid;await writeFile(new URL(sid+'/blueprint.json',root),JSON.stringify(blueprint));
+const browser=await chromium.launch({channel:'chrome',headless:true,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+try{
+ const page=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.goto(base+'/?session='+sid);
+ const refresh=page.waitForResponse(r=>r.url().endsWith('/diagrams')&&r.request().method()==='POST');await page.getByRole('button',{name:'Refresh study diagrams',exact:true}).click();const refreshed=await refresh;assert.equal(refreshed.status(),200,await refreshed.text());
+ await page.waitForFunction(()=>!document.querySelector('.progress-note'));
+ let svg=await (await fetch(base+`/api/assets/${sid}/gemstones.svg`)).text();assert(svg.includes('data-cut="cushion"'));assert(svg.includes('data-cut="pear"'));assert((svg.match(/data:image\/png;base64/g)||[]).length===4);
+ await page.getByRole('button',{name:/View four metal views/}).click();
+ const regenerated=page.waitForResponse(r=>r.url().endsWith('/views')&&r.request().method()==='POST');
+ await page.getByRole('button',{name:'Regenerate metal views from current study',exact:true}).click();
+ const rv=await regenerated;assert.equal(rv.status(),200,await rv.text());
+ const generated=await (await fetch(base+'/api/sessions/'+sid)).json();assert.equal(generated.views.length,4);assert.deepEqual(generated.proxyParams.mounts.map(m=>m.cut),['cushion','pear','pear']);assert.deepEqual(generated.proxyParams.omittedStoneIds,['G004']);
+ await page.screenshot({path:'artifacts/web-lab-verification/cut-specific-metal-views.png',fullPage:true});
+ await page.getByRole('button',{name:'Image study',exact:true}).click();
+ await page.getByLabel('Correct gemstone cut',{exact:true}).selectOption('radiant');
+ const editor=page.getByLabel('Editable gemstone outline',{exact:true});const handle=editor.locator('circle').first();await handle.scrollIntoViewIfNeeded();const box=await handle.boundingBox();assert(box);await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();await page.waitForTimeout(80);await page.mouse.move(box.x+box.width/2+12,box.y+box.height/2+6,{steps:6});await page.mouse.up();
+ const saved=page.waitForResponse(r=>r.url().endsWith('/stones')&&r.request().method()==='POST');
+ await page.getByRole('button',{name:'Save reviewed gemstones',exact:true}).click();const savedResponse=await saved;const savedData=await savedResponse.json();assert.equal(savedResponse.status(),200,JSON.stringify(savedData));assert.equal(savedData.analysis.stones[0].cut,'radiant');assert.notEqual(savedData.analysisRevision,original.analysisRevision);assert(!savedData.views);assert.notDeepEqual(savedData.analysis.stones[0].contour,original.analysis.stones[0].contour);
+ await page.waitForFunction(()=>!document.querySelector('.progress-note'),{timeout:30000});
+ const updated=await (await fetch(base+'/api/sessions/'+sid)).json();assert.equal(updated.proxyParams.mounts[0].cut,'radiant');assert.equal(updated.views.length,4);
+ const unchanged=JSON.parse(await readFile(new URL(source+'/session.json',root),'utf8'));assert.deepEqual(unchanged,original);
+ await page.setViewportSize({width:390,height:844});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));assert.equal(errors.length,0,errors.join('\n'));await page.screenshot({path:'artifacts/web-lab-verification/stone-review-mobile.png',fullPage:true});
+ console.log(JSON.stringify({isolatedSession:sid,sourceUnchanged:true,proxyMounts:generated.proxyParams.mounts.map(m=>m.cut),omittedStoneIds:generated.proxyParams.omittedStoneIds,views:4,cutCorrection:'persisted',contourCorrection:'persisted',staleViewsInvalidated:true,mobileOverflow:false,pageErrors:errors}));
+}finally{await browser.close();}

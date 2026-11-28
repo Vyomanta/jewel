@@ -1,0 +1,29 @@
+{
+  "name": "@jewel/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev --hostname 127.0.0.1 --port 3100",
+    "build": "next build",
+    "start": "next start --hostname 127.0.0.1 --port 3100",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@google/genai": "3.6.0",
+    "fflate": "0.8.3",
+    "next": "16.4.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "rhino3dm": "^8.35.0",
+    "sharp": "0.35.5",
+    "three": "0.187.0",
+    "three-bvh-csg": "0.0.18",
+    "three-mesh-bvh": "0.9.7"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@types/three": "0.187.0"
+  }
+}

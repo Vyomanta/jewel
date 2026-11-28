@@ -1,0 +1,246 @@
+# Work log
+
+Short records of actual work and evidence; this is not a task list or MIS plan.
+
+## 2026-11-21 — architecture review and sample inspection
+
+- Rechecked the PRD, implementation status, current vision code and documented
+  limits of the procedural solitaire preview. The full reconstruction/placement
+  architecture remains incomplete; no new reconstruction or inference was run.
+- Inspected all 51 images in `C:\Users\25002\Desktop\Seshu\rind\rings` using
+  `artifacts/sample-review/jewelry-contact-sheet.jpg` and its `index.json`.
+  Samples span rings, dense accent settings, coloured/cabochon stones, earrings,
+  necklaces, pendants and a watch. Several filenames do not match image contents;
+  they cannot be treated as verified category or gemstone labels.
+- Main gaps identified: small-stone recall, faithful metal-only evidence,
+  image-specific structural geometry, calibrated 3D placement, and validated
+  setting/manufacturing constraints. The saved original neural outputs are intact.
+- Reviewed primary documentation for TRELLIS, SAM 2, CadQuery and GIA CAD/CAM.
+  These are candidate components/reference material, not evidence of jewelry
+  reconstruction accuracy in this project. No new benchmark accuracy is claimed.
+- No GPU/model invocation occurred in this review. Chat-level token totals are
+  not exposed here; future provider usage should be recorded from actual usage
+  metadata, alongside GPU time, cache hits and measured cost where available.
+
+Earlier actual changes and validation are recorded in `PRESENTABLE_SOLITAIRE.md`,
+`COLAB_PRO_WORKFLOW.md` and `IMPLEMENTATION_STATUS.md`; this entry does not replace
+their provenance or claim that their outputs meet production requirements.
+
+## 2026-11-21 — development status and production readiness document
+
+- Added `DEVELOPMENT_STATUS_AND_PRODUCTION_READINESS.md` describing the current
+  implementation, preserved evidence, complete architecture, capability gaps and
+  acceptance criteria for visual and manufacturing outputs. Included no delivery
+  schedule or deadline assumptions.
+- Linked the document from `START_HERE.md` for project resumption. Cross-checked
+  current schema/proxy/assembly/worker/relay code and saved export/job reports;
+  distinguished procedural previews, neural results, software checks and accuracy.
+- Documentation-only update. No application behavior, original images, meshes or
+  live Colab sessions changed, and no new inference or benchmark accuracy is claimed.
+
+## 2026-11-22 12:15 IST — Step 1: universal ring schema & two-pass crop detection
+
+- **Schema (`apps/web/src/lib/lab-schema.ts`, `assembly.ts`, `cut-profile.ts`):**
+  Expanded `StoneCutSchema` (21 cuts incl. baguette, trillion, kite, shield, hexagon, cabochon, pearl, rose_cut, polki, inlay), `SettingTypeSchema` (13 families incl. half_bezel, flush, bar, cluster, tension, invisible, mixed, none), added `ShankStyleSchema`, `StoneZoneSchema`, `PhotoContextSchema`, stone `source` provenance (`pass1`/`pass2_crop`/`manual`), and raised stone cap to 300. Shared `StoneCutSchema` in `assembly.ts`.
+- **Two-pass vision (`apps/web/src/lib/vision/prompts.ts`, `crop-detection.ts`, `vision.ts`):**
+  Added universal whole-ring Pass 1 prompt (handles 0-stone bands, complex shanks/settings, hand/box photos, anti-metal-glint rules) + automatic Pass 2 zoomed high-res crop detection (`sharp` extraction, full-image projection, IoU/center deduplication, up to 4 crops) + actual Gemini `usageMetadata` logging to `vision-usage.json`.
+- **Reviewer controls (`apps/web/src/app/api/sessions/[id]/stones/route.ts`, `components/StoneReview.tsx`):**
+  Added add-missed-stone, remove-false-detection, role editing, and other-stone overlay with traceable `addedIds`/`removedIds`/`editedIds` in `review-*.json` and synced `blueprint.json`.
+- **Tests (`apps/web/src/lib/vision/crop-detection.test.ts`):**
+  Added 4 unit tests (0-stone bands, extended cuts, crop extraction/projection, Pass 1+2 deduplication).
+- **12:20 IST verification:** `npm run check` passed (`tsc --noEmit` + 10/10 test files, 47/47 tests). Live Gemini accuracy on held-out rings and metal-only conditioning are next; no Colab GPU units used.
+
+## 2026-11-22 12:30 IST — Step 1 metal conditioning & live 3-ring detection audit
+
+- Added `apps/web/src/lib/vision/metal-conditioning.ts` + tests (`npm run check`: 11/11 files, 50/50 tests) and `scripts/utilities/eval_step1_detection.ts`.
+- Live 3-ring Gemini test (`gemini-3.5-flash-lite`, 0 Colab GPU units):
+  - 3-stone: 4 stones (1 call, 2,938 tokens, 8.4s).
+  - Pavé solitaire: 36 stones (Pass 1: 1, Pass 2 zoomed: +35; 4 calls, 19,121 tokens, 61.6s).
+  - Halo+pavé (`02_halo_oval_pave`): 42 stones (3 zones, 4 calls, 15,049 tokens, 98.1s).
+- Visual audit of `metal-seat-preview.png` confirmed two-pass recall works on small halo/pavé stones, but `flash-lite` has 5–10% polygon coordinate drift and flat polygon fills leave gem edges visible. Next: test `gemini-3.5-flash` + pixel-exact SAM 2 masks / clean metal-only inpainting. Detailed timeline in `docs/logs/2026-11-22.md`.
+
+## 2026-11-22 12:43 IST — Gate 1 proven with `gemini-3.5-flash` + `SAM 2 + TRELLIS.2` worker ready
+
+- Built `scripts/colab/trellis2_conditioning.py`, `trellis2_worker.py`, and `test_trellis2_conditioning.py` (`3/3` Python unit tests pass).
+- Re-ran the 3-ring Step 1 benchmark with `gemini-3.5-flash` (`artifacts/step1-eval/2026-11-22-flash/`): eliminated `flash-lite` coordinate drift, accurately detected 4/4 stones (incl. pear sides & inner accent) on the 3-stone ring, **44 stones** across both shoulders + under-gallery on the cathedral pavé solitaire, and **44 stones** across center/halo/both shoulders on `02_halo_oval_pave`, preserving prongs on all three.
+- Promoted `GEMINI_MODEL=gemini-3.5-flash` in `apps/web/.env.local`. Next: Gate 2 live `SAM 2 + TRELLIS.2` reconstruction on Colab Pro L4/A100. Full timestamped log in `docs/logs/2026-11-22.md`.
+
+## 2026-11-22 12:54 IST — Colab MCP & `TRELLIS.2` Pro notebook ready for `sparklesmagnus@gmail.com`
+
+- Verified local official `colab-mcp` Python interpreter is healthy.
+- Updated `scripts/colab/trellis2_worker.py` (`processed-0.png`) and `scripts/utilities/colab_relay.py` (supports `Jewel_Trellis2_Cache/ready.json` alongside TRELLIS v1).
+- Generated and syntax-verified `experiments/trellis/Jewelry_Lab_Trellis2_Pro.ipynb` via `scripts/utilities/build_trellis2_notebook.py`. Ready for user to upload to `sparklesmagnus@gmail.com` Drive and provide its notebook URL for `npm run colab`.
+
+## 2026-11-22 16:02 IST — Gate 2 live `SAM 2 + TRELLIS.2` completed on 3 diverse rings (Colab L4)
+
+- Compiled isolated Python 3.10 + CUDA 12.4 + PyTorch 2.6.0 `TRELLIS.2` env on L4 and archived to `Drive/Jewel_Trellis2_Cache/env-py310-cu124.tar.gz` for fast restore.
+- Bypassed non-commercial `briaai/RMBG-2.0` with MIT `rembg` + `_NoOpRembg` and added `transformers 5.x` `DINOv3ViTModel.layer` shim in `scripts/colab/trellis2_worker.py`.
+- Completed all 3 Gate 2 rings on NVIDIA L4 (`artifacts/gate2-trellis2/2026-11-22/`): 3-stone (81.5s, 26.8 MB GLB), cathedral pavé (24.7s, 28.9 MB GLB), and halo+pavé (66.7s, 11.1 MB GLB). SAM 2 (`facebook/sam2.1-hiera-small`) preserved prongs cleanly on `processed-0.png`. Physical scale and manufacturing approval remain false; 4-angle visual mesh audit in progress. Detailed timeline in `docs/logs/2026-11-22.md`.
+
+## 2026-11-22 16:32 IST — Gate 3 automatic 3D alignment, CAD stone placement & marketplace spec (0 GPU units)
+
+- Added `apps/web/src/lib/reconstruction/ring-frame.ts`, `stone-placement.ts`, `apps/web/src/lib/marketplace/spec.ts`, and unit tests (`npm run check`: 12/12 files, 53/53 tests pass).
+- Assembled real `TRELLIS.2` 3-stone (`4` stones) and cathedral pavé (`35` placed stones) rings automatically via `scripts/utilities/run_gate3_assembly.mjs` into `artifacts/gate3-assembled/2026-11-22/` (`assembled.glb`, `assembled-4view.png`, `marketplace-spec.json`).
+- Visual audit: automatic canonical upright alignment worked on both rings; remaining visual polish is fitting stone scale to the measured 3D prong-head width and multi-Z shoulder snapping so side stones sit flush in their mounts. Physical scale and manufacturing approval remain false. Detailed timeline in `docs/logs/2026-11-22.md`.
+
+## 2026-11-22 18:06 IST — Smooth PBR `TRELLIS.2 (1024_cascade)` breakthrough
+
+- Updated `scripts/colab/trellis2_worker.py` and `trellis2_conditioning.py` to run `1024_cascade` + official `o_voxel.postprocess.to_glb(remesh=True, decimation_target=100000, texture_size=1024)` on clean full-ring RGBA inputs (with `rescue_blurry_ring_alpha` + `center_pad_rgba`, `4/4` Python tests passing).
+- Completed 3-stone ring (`artifacts/gate2-trellis2-pbr/2026-11-22/WhatsApp_Image_2026-10-21_at_10_28_56_PM_1_/`): 49.3s inference on L4, 75.7k verts / 99.2k faces, 7.1 MB smooth PBR GLB.
+- Visual audit of `pbr-4view.png`: dramatic leap in fidelity — smooth white-gold shank, two-tone yellow-gold 4-prong basket, tapered shoulders, and inner-band accent/hallmark preserved cleanly. Remaining visual gap is refractive diamond optics (opaque baked PBR on gemstones). Detailed timeline in `docs/logs/2026-11-22.md`.
+
+## 2026-11-22 22:46 IST — Shadow fix, symmetry pattern replication & adaptive main diamond head
+
+- Fixed neutral-grey drop-shadow rescue bug in `scripts/colab/trellis2_conditioning.py` (chromatic/high-contrast guard + unit test).
+- Added symmetry & repeating-pattern detection + Pass 3 motif replication (`apps/web/src/lib/vision/patterns.ts`, `lab-schema.ts`, `vision.ts`, `crop-detection.ts`) so 1 zoomed motif replicates cleanly across radial petals or mirrored pavé shoulders.
+- Built parametric customizable main diamond + adaptive prong/V-prong/bezel head (`apps/web/src/lib/reconstruction/adaptive-head.ts`) and wired live controls into `MetalViewer.tsx` (`Original PBR` default + live cut/setting switcher). Full timestamped log in `docs/logs/2026-11-22.md`.
+
+
+## 2026-11-23 10:18 IST — Pattern replication fix & MIT convex-hull GLSL diamond tracer
+
+- Fixed `apps/web/src/app/layout.tsx` hydration warning from browser extensions (`suppressHydrationWarning` on `<html>`/`<body>`).
+- Fixed two bugs caught on the live floral ring (`c956db61`): corrected swapped `[y, x]` vs `[x, y]` radial center handling and restricted `replicatePatternStones` to melee/small stones (`<= 95` normalized span) in `apps/web/src/lib/vision/patterns.ts`, and upgraded Pass 2 crops to `768px` upscaled/sharpened PNGs with explicit micro-pavé rim instructions in `crop-detection.ts` + `prompts.ts`.
+- Integrated the MIT-licensed convex-hull GLSL multi-bounce diamond tracer from `ehsanwwe/diamond-shader` (`C:\Users\25002\Desktop\Seshu\rind\_ref_repo`) into `apps/web/src/lib/shaders/diamond-tracer.ts` (extended with gemstone `uTint` + offline procedural HDR studio environment texture) and wired it into `adaptive-head.ts` and `MetalViewer.tsx` for all 9 customizable cuts and placed CAD gemstones (with standard PBR `exportMaterial` fallback for `GLTFExporter`).
+- Verification: `npm run check` passed (`tsc --noEmit` + `15/15` test files, `60/60` tests, 0 Colab GPU units). Live browser visual check of the GLSL diamond fire and re-run of the floral ring micro-pavé analysis are next. Detailed timeline in `docs/logs/2026-11-23.md`.
+
+
+## 2026-11-23 10:55 IST — 3-Gate 3D bilateral symmetry mirroring (Vision + Occlusion + 3D Metal)
+
+- Added optional `SymmetrySchema` (`isBilaterallySymmetric`, `confidence`, `occludedSide`, `reason`) to `apps/web/src/lib/lab-schema.ts` and explicit bilateral symmetry vs. occlusion instructions to `apps/web/src/lib/vision/prompts.ts`.
+- Implemented the 3-gate 3D symmetry engine in `apps/web/src/lib/reconstruction/stone-placement.ts`: `evaluateVisionSymmetryGate` (blocks `bypass`/`twisted`/`open`/asymmetric designs and `occludedSide === 'none'`), `measureMeshBilateralSymmetry` (verifies `+X`/`-X` 3D metal mesh symmetry >= 0.70), and per-stone raycast surface snapping for mirrored occluded stones (`placementBasis: 'inferred_3d_mirror'`). Also fixed pavé side assignment to use actual 2D left/right coordinates instead of blind 50/50 splitting.
+- Added a 1-click **"Mirror occluded symmetric stones in 3D"** toggle + gate reason display in `apps/web/src/components/MetalViewer.tsx` (auto-enabled only when Gate 1 passes; mirrored stones render with the GLSL diamond tracer).
+- Verification: `npm run check` passed (`tsc --noEmit` + `15/15` test files, `62/62` tests, 0 Colab GPU units). Live Gemini + Colab 3D check on an occluded 3/4 pavé ring and an asymmetric bypass ring is next.
+
+
+## 2026-11-24 11:43 IST — HTTP 429 fallback model switching & pattern-aware Pass 2 crop budget
+
+- Updated `apps/web/src/lib/vision-request.ts` (`isQuotaExceededError` + `options.hasFallbackModel`) and `apps/web/src/lib/vision.ts` so HTTP `429` quota exhaustion automatically switches to `GEMINI_FALLBACK_MODEL` (when configured and distinct from `GEMINI_MODEL`) and keeps subsequent Pass 2 calls on the working fallback model without retrying an exhausted primary model.
+- Updated `selectRefinementRegions` in `apps/web/src/lib/vision/crop-detection.ts` to skip redundant `stoneZones` already covered by a detected `radial`/`halo_ring` or `bilateral_mirror` pattern (`coveredZoneTypes`), reducing Gemini calls per symmetric ring from ~5 down to ~2–3.
+- Verification: `npm run check` passed (`tsc --noEmit` + `15/15` test files, `63/63` tests, 0 Colab GPU units). Local dev server restarted at `http://127.0.0.1:3100`.
+
+
+## 2026-11-24 21:14 IST — Metal-only semi-mount breakthrough on `TRELLIS.2 1024_cascade` PBR (Colab L4)
+
+- Updated `scripts/utilities/run_gate2_trellis2.py` to pull `HF_TOKEN` from Colab Secrets (`google.colab.userdata`) when not set locally.
+- Ran both AI-inferred metal-only semi-mount images (`threestone_semimount` and `starburst_semimount`) through `TRELLIS.2 1024_cascade` + `o_voxel.postprocess.to_glb` PBR on Colab Pro NVIDIA L4 (`artifacts/semimount-trellis2/2026-11-22/`):
+  - `threestone_semimount`: 165.1s inference, 76,142 verts / 98,732 faces, 1 intact component, 6.9 MB PBR GLB. Visual audit of `pbr-4view.png`: completely hollow yellow-gold 4-prong cushion basket, open pear side baskets on both sides, smooth two-tone white-gold shank, and inner-band secret stone recess preserved cleanly.
+  - `starburst_semimount`: 60.1s inference, 84,978 verts / 94,263 faces, 1 intact component, 7.3 MB PBR GLB. Visual audit of `pbr-4view.png`: 4 upright center prongs, open oval seat collar, symmetric 4-way starburst bezel pockets, openwork under-gallery, and symmetric beaded pavé shoulders on both sides.
+- Proves the **Metal-Only Semi-Mount → `TRELLIS.2 1024_cascade` PBR → Drop-In GLSL Faceted Diamonds** architecture. Physical scale and manufacturing approval remain false; next step is seating GLSL faceted diamonds directly into these open 3D seats and automating metal-only semi-mount generation via Gemini image editing.
+
+
+## 2026-11-24 21:49 IST — Preloaded three-stone hollow semi-mount showcase & GLSL diamond polish
+
+- Built `/api/showcase/threestone` (`apps/web/src/app/api/showcase/threestone/route.ts`) and `apps/web/src/components/SemimountShowcase.tsx` mounted on `apps/web/src/app/page.tsx` with the real `TRELLIS.2 1024_cascade` two-tone hollow semi-mount (`-28.92°` upright alignment) and 4 seated MIT GLSL multi-bounce faceted diamonds (canary yellow cushion center, left/right white trillion shoulders with `'ZYX'` Euler alignment, and yellow inner-band secret round diamond).
+- Upgraded `apps/web/src/lib/shaders/diamond-tracer.ts` to a bright jewelry light-tent HDR environment + internal TIR scatter floor so canary yellow and white diamonds stay luminous instead of dark olive; cleared baked matte roughness/metalness maps on the showcase PBR metal while preserving the two-tone albedo map, and added `Studio White` / `Dark Velvet` backdrop + live cut/color/metalness/roughness/lighting controls.
+- Verification: `npm run typecheck` passed (`0` errors) and `/api/showcase/threestone` returned `HTTP 200` (`6.9 MB`). Stopped all local background dev processes for the night. Next: visually polish `starburst_semimount` and automate metal-only semi-mount generation via Gemini image editing.
+
+
+## 2026-11-26 15:38 IST — Vendor CAD editability & production-handoff architecture research
+
+- Researched jewelry CAD production workflows (Rhino 7/8, MatrixGold, `QuadRemesh` → `ToSubD` → `ToNURBS`), vendor file format expectations (`.3dm`, `.step`, watertight mm `.stl`), openNURBS (`rhino3dm`) capabilities vs. Rhino.Compute (`$0.10/core-hour`), `pyQuadriFlow` / Blender quad-remeshing, and `build123d` / OpenCascade parametric B-Rep generation.
+- Audited current pipeline outputs (`apps/web/src/lib/reconstruction/ring-frame.ts`, `apps/web/src/lib/marketplace/spec.ts`): current `TRELLIS.2` output is a single fused ~100k-triangle normalized GLB mesh, which cannot be directly resized, hollowed, or Boolean-cut in MatrixGold/Rhino without mm calibration, Ring Rail curves, separated NURBS gemstones/cutters, and quad/SubD/NURBS metal conversion.
+- Defined 4 concrete architectural options (Open-source layered `.3dm` + quad mesh; Rhino.Compute auto SubD+NURBS `.3dm`/`.step`; Hybrid `build123d` parametric + neural fallback; Pure parametric) and a complete 5-stage vendor CAD handoff specification. No code or GPU runs were executed; awaiting user decision on Option A vs. Option B and target timeline.
+
+
+## 2026-11-26 18:04 IST — 4-Step Studio UI, Auto Semi-Mount API, mm Calibration & WASM `.3dm` Vendor CAD Exporter
+
+- **Auto Diamond-Less Semi-Mount (`apps/web/src/lib/vision/semimount.ts`, `apps/web/src/app/api/sessions/[id]/semimount/route.ts`, `api/colab/route.ts`):** Added Gemini native image-editing pipeline (`gemini-nano-banana-2.1` Interactions API + `gemini-2.5-flash-image` fallback) that preserves prongs, baskets, shank, and camera angle while removing all gemstones to produce hollow metal semi-mount conditioning for `TRELLIS.2 1024_cascade`. Updated `/api/sessions/[id]/jobs` and `/api/colab` to dispatch `semimount.png` automatically when approved.
+- **Millimeter Ring-Size Calibration & Alloy Weight (`apps/web/src/lib/reconstruction/ring-calibration.ts`, `ring-calibration.test.ts`):** Added standard US/EU ring sizing (`US 4–12`), horizontal slice-based inner finger-bore diameter measurement (invariant to crown height), world-mm transform centered on the Rhino/MatrixGold Ring Rail, and alloy casting weight estimation (14K/18K/Pt950/Ag925).
+- **Vendor CAD Exporter (`apps/web/src/lib/reconstruction/cad-exporter.ts`, `cad-exporter.test.ts`, `api/jobs/[id]/cad-export/route.ts`, `services/cad-service/export_vendor_cad.py`):** Local Windows Application Control blocked native Python `_rhino3dm.pyd`, so integrated `rhino3dm` WASM directly into `@jewel/web` (zero DLL issues) alongside `STLExporter` + `fflate` ZIP. Exports and round-trip verifies 5-layer millimeter `ring_master.3dm` (`00_Construction` Ring Rail + symmetry axis, `01_Metal_Editable`, `02_Gemstones`, `03_Gem_Cutters` with `+0.08 mm` clearance, `04_Reference_Mesh`), watertight mm `ring_reference.stl`, `ring_preview.glb`, and `vendor_spec.json`. Kept Python `export_vendor_cad.py` for Linux Colab L4 `pyQuadriFlow` + `build123d` `.step` upgrades.
+- **4-Step Jewelry Studio UI (`apps/web/src/app/page.tsx`, `components/SemimountStep.tsx`, `components/VendorHandoff.tsx`, `globals.css`):** Replaced cluttered lab tabs with a clean 4-step workflow (`Upload & Detect` → `Semi-Mount` → `3D Customize` → `Vendor CAD`), Ring Size & Alloy selectors, and single Colab L4 status pill.
+- **Verification:** `npm run check` passed (`tsc --noEmit` 0 errors; `18/18` test files, `68/68` tests including live `.3dm` round-trip verification). Started persistent single-link `colab_mcp_client.py` daemon and local dev server at `http://127.0.0.1:3100`.
+- **18:31 IST Open-Source `FLUX.2-klein-4B` Semi-Mount on Colab L4:** Added Apache 2.0 `black-forest-labs/FLUX.2-klein-4B` (`Flux2KleinPipeline`, 4-step image editing, CPU offload, VRAM freed before `TRELLIS.2`) into `scripts/colab/trellis2_worker.py` (auto-synced per job by the already-connected single-link Colab MCP relay with zero reconnects), plus direct semi-mount image upload and 1-click **"Auto Semi-Mount + Build 3D Hollow Metal on Colab L4 (Free FLUX.2)"** in `SemimountStep.tsx`. Verified `py_compile` + `npm run typecheck`.
+- **22:12 IST Live `FLUX.2-klein-4B → TRELLIS.2 1024_cascade` hollow semi-mount & 3D diamond placement overhaul:** Completed live end-to-end hollow semi-mount reconstruction on Colab L4 (`728203b8` / `f8ffe033`, clean hollow 4-prong basket + hidden-halo collar + double-row pavé channels). Fixed 4 geometric placement bugs in `ring-frame.ts` and `stone-placement.ts`: (1) head-cluster centroid refinement for exact crown alignment, (2) direct 3D hollow basket inner/outer radius and prong-tip measurement so the center diamond seats inside the 4 prongs, (3) hidden-halo collar radial flush placement (`[cos(a), 0, sin(a)]`) instead of floating top-facing outer halo, and (4) routing `shoulder pave` detections into double-row surface-snapped shank channels. Verified `18/18` test files (`68/68` tests) pass.
+- **22:41 IST Live End-to-End Vendor CAD Package (`.3dm` + `.stl` + `.glb` + `vendor_spec.json`) verified:** Externalized `rhino3dm` in `apps/web/next.config.ts` (`serverExternalPackages: ['sharp', 'rhino3dm']`), added Black Velvet backdrop + mirror-polished metalness (`metalness=1.0`, `roughness=0.08`), 4-prong-plane tilt alignment, and full live ring/diamond customizer in `MetalViewer.tsx`. Live POST to `/api/jobs/f8ffe033-6dbf-428e-a50c-b2da652e4b9a/cad-export` returned `HTTP 200` and generated round-trip verified millimeter `ring_master.3dm` (`5` MatrixGold layers, `78` objects: Ring Rail US 7 / `17.35 mm`, symmetry axis, `96,946`-face calibrated metal body, `37` seated CAD diamonds, `37` paired `+0.08 mm` Boolean seat cutters), `ring_reference.stl`, `ring_preview.glb`, `vendor_spec.json`, and `vendor-cad-f8ffe033-6dbf-428e-a50c-b2da652e4b9a.zip`.
+- **23:11 IST Phase 1 Quality Overhaul (`9/10` pre-batch foundation):** Built pixel-true metal & gemstone color extractor (`apps/web/src/lib/vision/color-extractor.ts` + `color-extractor.test.ts`), 3D recessed channel-stop detector (`detectChannelEndAngle`) + eternity-band mode in `stone-placement.ts`, headless 8-angle Black Velvet verification renderer (`scripts/utilities/render_8angle_sheet.mjs`, live-tested and visually inspected on `metal-f8ffe033.glb` → `artifacts/rings-batch-output/_test_8angle/07_8angle_contact_sheet.png`), delicate U-cut pavé semi-mount prompt upgrade (`semimount.ts`), and bottom floor drop-shadow stripper (`strip_bottom_drop_shadow` in `scripts/colab/trellis2_conditioning.py`). Verified `py_compile` + `npm run check` (`19/19` test files, `69/69` tests pass).
+- **23:52 IST 3-Ring Proof Visual Audit (STOPPED BEFORE 46-RING BATCH):** Ran `scripts/utilities/run_rings_batch.mjs` live on Colab L4 across 3 diverse rings (`01_classic_round_solitaire`, `02_halo_oval_pave`, `ring_gemstone_yellow_sapphire_18k`, ~9–11 min/ring). Visual inspection of all three 8-angle contact sheets (`artifacts/rings-batch-output/*/07_8angle_contact_sheet.png`) revealed severe `FLUX.2-klein-4B` + single-view `TRELLIS.2` failures: (1) `01_classic_round_solitaire` (2/10: rose-gold halo erased, shank mangled), (2) `02_halo_oval_pave` (3/10: rose gold lost, halo melted, bottom shank broken open), (3) `ring_gemstone_yellow_sapphire_18k` (1/10: yellow gold lost, inner finger hole filled solid). Halted full 46-ring batch honestly and recommended switching to Parametric CAD Ring Synthesis (`build123d` / Three.js B-Rep) for `9/10` accuracy or paid Gemini Image Edit + strict semi-mount gating.
+
+
+## 2026-11-27 15:09 IST — Vision-authored FLUX.2 semi-mount prompt pipeline & Colab worker upgrade
+
+- **Root-cause audit of previous FLUX.2 failures:** Visually inspected `artifacts/rings-batch-output/*/02_semimount_verified.png` vs. originals. The old hardcoded template (`semimount.ts`) never named the ring's actual metal color(s) or head shape, used `"unfinished jeweler casting mount"` (turning rose/yellow gold into dull silver), and used numbered negative rules (`NOT`/`NEVER`/`ZERO`), which degrade FLUX.2-klein editing.
+- **Vision-to-FLUX.2 Prompt Generator (`apps/web/src/lib/vision/flux-prompt.ts`, `flux-prompt.test.ts`):** Added `generateFluxSemimountPrompt()` using Gemini Vision (`FluxSemimountSpecSchema`) to inspect the uploaded ring photograph and write a positive, ring-specific natural-language FLUX.2 edit prompt (exact primary/secondary alloy colors, head shape, prong count/style, halo/milgrain/shank details, and positive empty-seat descriptions, with automatic sanitization of `"unfinished casting"` phrasing and HTTP 429 fallback).
+- **API & UI (`api/sessions/[id]/flux-prompt/route.ts`, `api/sessions/[id]/jobs/route.ts`, `SemimountStep.tsx`, `page.tsx`, `lab-schema.ts`):** Added `POST /api/sessions/[id]/flux-prompt`, editable Vision-generated FLUX.2 prompt box in Step 2, and automatic Vision prompt generation when queuing FLUX.2 jobs if no custom prompt is provided.
+- **Colab FLUX.2 Worker (`scripts/colab/trellis2_worker.py`):** Upgraded `generate_open_source_semimount()` with pure-white studio pre-isolation (`pre_clean_background=True` so FLUX.2 doesn't lose metal color to dark boxes/rocks), aspect-ratio-preserving multiple-of-16 sizing, deterministic `seed`, configurable `fluxModelId`/`fluxSteps`/`fluxGuidanceScale`, and `semimountOnly` fast-iteration mode.
+- **Verification:** `npm run check` passed (`tsc --noEmit` 0 errors; `20/20` test files, `73/73` tests) and `py_compile` passed on `trellis2_worker.py`. Live Vision prompt test (`scripts/utilities/eval_flux_prompts.ts` → `artifacts/flux2-prompt-eval/2026-11-27/prompts.json`, 0 Colab GPU units, 8,361 total Gemini tokens across 3 rings) accurately identified two-tone white+rose gold milgrain halo, rose-gold rectangular halo, and yellow-gold square princess head + hallmarks. Live FLUX.2 image generation on Colab L4 with these Vision prompts is the next verification step.
+
+
+## 2026-11-27 15:55 IST — Live FLUX.2-klein-4B visual benchmark (3 rings × raw vs. whitebg on Colab L4)
+
+- Ran `scripts/utilities/run_flux2_eval.py` + chunked puller `scripts/utilities/pull_flux2_eval.py` on Colab L4 (`black-forest-labs/FLUX.2-klein-4B`, 47.4s load, ~21–23s/image across 6 generations) into `artifacts/flux2-prompt-eval/2026-11-27/`.
+- **Visual audit (dramatic leap over previous 1–3/10 generic-prompt failures):**
+  - `01_classic_round_solitaire` (`raw` 9/10, `whitebg` 8.5/10): Two-tone white-gold split-shank V-arms, circular rose-gold milgrain halo, and all 4 rose-gold prongs preserved cleanly with 100% diamonds removed on pure white background.
+  - `02_halo_oval_pave` (`whitebg` **9.5/10** vs `raw` 6.5/10): Pre-isolated white background produced a crisp rose-gold rectangular halo with all 4 corner prongs, hollow rectangular center seat, and cleanly drilled empty seats around the halo and both slim shoulders.
+  - `ring_gemstone_yellow_sapphire_18k` (`raw` 7/10, `whitebg` 7/10, up from 1/10): Preserved polished 18k yellow gold, open inner finger hole, and inner hallmark; remaining head geometry drift came directly from Vision mislabeling the two-bar half-bezel as "four corner prongs", confirming Vision prompt precision is the primary lever.
+- **Finding:** `preCleanBackground=True` (`whitebg`) + Vision-authored positive natural-language FLUX.2 prompts is the strongest general default; refining Vision's setting-type distinction (half-bezel / tension bars vs. 4-prong) and testing `FLUX.2-klein-9B` or `4B-base` are next if needed.
+
+
+## 2026-11-27 16:22 IST — v2 Vision taxonomy + 10-point verifier + 4-ring held-out FLUX.2-klein-4B benchmark
+
+- **Upgrades implemented:** Added `SettingArchitectureSchema` (`half_bezel_two_wall`, `full_bezel`, `cluster_floral`, etc.) + `innerBandMetalColor` + `"precise, empty drilled seats"` phrasing in `apps/web/src/lib/vision/flux-prompt.ts`; added 10-point Vision semi-mount verifier & retry prompt generator in `apps/web/src/lib/vision/flux-verify.ts`; fixed 200KB chunked downloads in `scripts/utilities/run_flux2_eval.py`.
+- **Verification:** `npm run check` passed (`20/20` test files, `74/74` tests, 0 type errors). Live v2 Vision prompts (`artifacts/flux2-prompt-eval/2026-11-27-v2/prompts.json`, 13,097 Gemini tokens) correctly classified `ring_gemstone_yellow_sapphire_18k` as `half_bezel_two_wall` (two-tone yellow+white gold) and both unseen held-out rings.
+- **Colab L4 FLUX.2-klein-4B (`whitebg`, 1.5s cached load, 22–29s/ring) visual audit:**
+  - `01_classic_round_solitaire` (**9/10**): Clean two-tone white-gold split-shank + rose-gold circular milgrain halo + 4 prongs, zero diamonds, no rose tint on white shoulders.
+  - `ring_diamond_rose_gold_solitaire` (**8.5/10**, unseen held-out): Clean 18k rose gold, circular halo, 4 prongs, hollow center, drilled halo seats, textured background removed; shoulder pavé smoothed.
+  - `ring_diamond_halo_oval_grace` (**8/10**, unseen held-out floral cluster): Exact platinum cluster outline, 4 center prongs, hollow oval center; outer pear/marquise seats filled as flat metal plates rather than open baskets.
+  - `ring_gemstone_yellow_sapphire_18k` (**6/10**): Exact two-tone yellow inner + white outer band + hallmarks, but 4-step distilled `FLUX.2-klein-4B` filled the square yellow sapphire into a solid yellow-gold block instead of hollowing it out.
+- **Next candidate:** Test 28-step CFG=4.0 `black-forest-labs/FLUX.2-klein-4B-base` (Apache 2.0) on the 2 hardest rings or start the local web studio + Colab relay for live user testing.
+
+
+## 2026-11-27 23:41 IST — All 4 Automated Production Quality Gates implemented & verified locally
+
+- **Gate 1 (Auto-Routing & 2D Semi-Mount Scorer):** Added `selectOptimalFluxModel()` in `apps/web/src/lib/vision/flux-prompt.ts` (auto-routes `cluster_floral` to `FLUX.2-klein-base-4B`, standard rings to `FLUX.2-klein-4B`), wired `fluxModelId` into `lab-schema.ts` and `api/sessions/[id]/jobs/route.ts`, and added `POST /api/sessions/[id]/flux-verify` (`api/sessions/[id]/flux-verify/route.ts`) wrapping `verifySemimountImage()`.
+- **Gate 2 (3D Mesh Integrity & Auto-Retry):** Added `validate_ring_mesh_integrity()` in `scripts/colab/trellis2_conditioning.py` (topological major-component count `== 1`, principal-plane open finger-bore check `core_ratio < 0.015` inside `0.34*R`, finite proportions) and wired 1 automatic seed retry (`seed + 101`) into `scripts/colab/trellis2_worker.py`.
+- **Gate 3 (Dynamic 3D Hole Cavity Detector & Collision Gate):** Upgraded `apps/web/src/lib/reconstruction/stone-placement.ts` with independent `innerRadiusX`/`innerRadiusZ` basket measurements, `detectCrownCavitySeats()` top-down raycast depth-dip / enclosed-void 3D hole clustering for real halo seat snapping, superellipse/raycast-snapped halo fallback, `resolveMeleeOverlaps()`, and `gate3Pass` / `detectedCavityCount` in `AssemblyQualityReport`.
+- **Gate 4 (Post-Assembly Render Vision Audit):** Added `apps/web/src/lib/vision/assembly-audit.ts` (`auditAssembledRender()`, 10-point Vision scorecard) and `POST /api/jobs/[id]/audit` (`api/jobs/[id]/audit/route.ts`).
+- **Verification:** `npm run check` passed (`tsc --noEmit` 0 errors; `21/21` test files, `78/78` tests); `py_compile` + `unittest` passed (`5/5` Python tests in `scripts/colab/test_trellis2_conditioning.py`, including torus pass vs. solid sphere fail on Gate 2). Colab instance was left untouched; live end-to-end GPU test of all 4 gates is next when user triggers it.
+
+
+## 2026-11-28 00:16 IST — Live Gate 1 verification proof & T4 `float16` vs. L4 `bfloat16` finding
+
+- Ran `scripts/utilities/run_full_4gate_pipeline.py` end-to-end from original ring images (`artifacts/full-4gate-run/2026-11-27/`).
+- **Gate 1 live proof:**
+  - `01_classic_round_solitaire`: **9/10 PASS** (`gate1_attempt1.json`, `02_semimount_gate1.png`) — clean two-tone hollow semi-mount, zero diamonds.
+  - `02_halo_oval_pave`: **6/10 → 3/10 REJECTED** — Gate 1 accurately caught leftover pink sapphire + black-pixel `float16` corruption and blocked bad output from reaching 3D.
+  - `ring_diamond_halo_oval_grace`: FLUX.2 `base-4B` took `396.86s` (vs `117.5s` on L4 earlier) and left outer cluster diamonds partially intact.
+- **Root cause identified:** Current Colab runtime was assigned a **T4 (`float16`, sm_75)** with Google Drive unmounted (`drive_mounted: False`, `env_ready: False`), whereas earlier 9.5/10 outputs ran on **Colab Pro L4 (`bfloat16`, sm_89)**. Switching runtime back to **L4 GPU** and mounting Drive enables both `bfloat16` FLUX.2 accuracy and cached `TRELLIS.2 1024_cascade` 3D reconstruction.
+
+
+## 2026-11-28 00:37 IST — Full Automated Gate 1 L4 `bfloat16` Breakthrough (10/10, 9/10 via auto-retry, 10/10)
+
+- Ran `scripts/utilities/run_full_4gate_pipeline.py` from original ring images on **Colab Pro L4 (`bfloat16`)**:
+  - `02_halo_oval_pave` (`FLUX.2-klein-4B`): **Gate 1 = 10/10 PASS (`defects: []`)** on Attempt 1.
+  - `01_classic_round_solitaire` (`FLUX.2-klein-4B`): Attempt 1 scored **5/10** (rose tint on inner white-gold band + raised pads) → Gate 1 automatically generated a surgical refined prompt and retried (`39.7s`) → **Gate 1 = 9/10 PASS**!
+  - `ring_diamond_halo_oval_grace` (auto-routed to `FLUX.2-klein-base-4B`): **Gate 1 = 10/10 PASS (`defects: []`)** on Attempt 1 (`160.88s`).
+- All 3 saved to `artifacts/full-4gate-run/2026-11-27/*/02_semimount_gate1.png`. `drive_mounted` reported `False` in the new L4 runtime (mounting Drive inside the L4 runtime is needed so `TRELLIS.2 1024_cascade` + Gate 2 can restore `env-py310-cu124.tar.gz`).
+
+
+## 2026-11-28 08:11 IST — Live End-to-End 3D Hollow Metal (`TRELLIS.2 1024_cascade`) + Dynamic Gate 3 CAD Placement + `.3dm` Export
+
+- **Colab L4 `TRELLIS.2 1024_cascade` PBR (`scripts/utilities/run_semimount_to_3d.py`):**
+  - `02_halo_oval_pave`: `50.08s` inf, `69,619` verts / `98,532` faces, `5.41 MB` PBR GLB. Complete turnaround from Nov 26 (3/10 broken shank) — closed smooth shank, crisp rectangular halo with 4 upright prongs, and real 3D drilled halo & shoulder holes!
+  - `01_classic_round_solitaire`: `139.97s` inf, `75,615` verts / `96,356` faces, `5.58 MB` PBR GLB. Complete turnaround from Nov 26 (2/10 erased halo) — intact two-tone white-gold split-shank V-arms, circular rose-gold milgrain halo, and all 4 prongs preserved in 3D!
+  - Fixed UV-seam vertex welding (`merge_vertices`) in `scripts/colab/trellis2_conditioning.py` so Gate 2 counts true 3D spatial components instead of UV islands.
+- **Local Gate 3 Dynamic Placement + 5-Layer Millimeter Rhino `.3dm` CAD (`scripts/utilities/run_gate3_and_cad.ts`):**
+  - Fixed static `rhino3dm` import in `cad-exporter.ts` and added assembled faceted-diamond rendering (`--assembly-json`) to `scripts/utilities/render_8angle_sheet.mjs`.
+  - `02_halo_oval_pave`: 63 stones detected (3-pass), **19 real 3D drilled cavities detected**, **37 stones placed & surface-snapped** (`floating=0`), exported `05_vendor_master.3dm` (`10.2 MB`), `05_vendor_reference.stl`, `05_vendor_cad_package.zip`, and `07_8angle_contact_sheet.png`.
+  - `01_classic_round_solitaire`: 48 stones detected (3-pass), **12 real 3D drilled cavities detected**, **23 stones placed & surface-snapped** (`overlaps=0`, `floating=0`, **`gate3Pass=true`**), exported `05_vendor_master.3dm` (`10.2 MB`), `05_vendor_reference.stl`, `05_vendor_cad_package.zip`, and `07_8angle_contact_sheet.png`.
+- **Visual audit of `07_8angle_contact_sheet.png`:** Hollow 3D metal fidelity is a night-and-day leap on both rings; remaining visual polish is (1) tightening `measureRingAndBasket` center-stone centering on low-profile halos (`01_classic_round_solitaire`) and using measured `innerRadiusX`/`innerRadiusZ` for rectangular center-stone fit (`02_halo_oval_pave`), (2) brightening small melee diamond shading in `render_8angle_sheet.mjs`, and (3) finishing `ring_diamond_halo_oval_grace` 3D mesh.
+
+
+## 2026-11-28 08:25 IST — Dynamic 3D Hollow Center Opening Detector verified on tilted halos
+
+- Upgraded `measureRingAndBasket()` in `apps/web/src/lib/reconstruction/stone-placement.ts` to replace horizontal top-Y slicing (which shifted off-center on ~20° tilted halos) with a **Dynamic 3D Hollow Center Opening Detector** (top-down crown raycast + border flood-fill to isolate the largest enclosed center void, giving exact `cx, cz, innerRadiusX, innerRadiusZ`, plus least-squares plane fitting on the bordering rim vertices for exact crown tilt normal).
+- Upgraded melee diamond material in `scripts/utilities/render_8angle_sheet.mjs` and raised Gate 4 `maxOutputTokens` to `2048` in `assembly-audit.ts`.
+- **Verification:** `npm run check` passed (`21/21` test files, `78/78` tests, `0` type errors). Re-ran `run_gate3_and_cad.ts` locally (0 Colab GPU units):
+  - `02_halo_oval_pave`: **65 stones placed & surface-snapped** across **23 detected 3D cavities** (`floating=0`), pink rectangular center sapphire dead-center and matched to the exact ~20° halo tilt plane, `05_vendor_master.3dm` (`10.7 MB`) exported, Gate 4 improved `5/10 → 7/10`.
+  - `01_classic_round_solitaire`: **27 stones placed & surface-snapped** across **16 detected 3D cavities** (`overlaps=0`, `floating=0`, **`gate3Pass=true`**), round center diamond dead-center inside all 4 rose-gold prongs on the tilted halo plane, `05_vendor_master.3dm` (`9.9 MB`) exported.
+
+
+## 2026-11-28 08:34 IST — Fixed halo melee & split-shank V-arm diamond placement on `01_classic_round_solitaire`
+
+- Fixed 3 dynamic placement/color issues in `apps/web/src/lib/reconstruction/stone-placement.ts`:
+  1. Kept `halo` and `pave` melee diamonds crisp white (`#f4fbff`) unless explicitly labeled colored (preventing dark leather backdrop + rose-gold reflections from tinting white melee diamonds dark brown).
+  2. Raised `detectCrownCavitySeats()` depth threshold to `>= 1.2%` of ring extent and restricted cavities to the halo radial band (`1.05 * innerRadius .. 1.85 * outerRadius`), so smooth halo rims cleanly snap a full halo ring proud on top of the metal rim.
+  3. Added dynamic split-shank V-arm pavé placement (`shankStyle === 'split'`), placing two diverging `±Z` rows directly onto the upper and lower split-shank V-arms instead of the empty central V-gap.
+- **Verification:** `npm run check` passed (`21/21` test files, `78/78` tests). Re-ran `run_gate3_and_cad.ts`: `01_classic_round_solitaire` now seats **36/36 surface-snapped stones** (center + full circular halo + dual split-shank V-arm rows, `overlaps=0`, `floating=0`, `gate3Pass=true`) into both `05_vendor_master.3dm` (`10.1 MB`) and `07_8angle_contact_sheet.png`.

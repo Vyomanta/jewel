@@ -1,0 +1,284 @@
+"""Pure, testable conditioning and mesh-inspection utilities for SAM 2 + TRELLIS.2."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter
+
+
+def box_norm_to_xyxy(box: list[float], width: int, height: int) -> tuple[int, int, int, int]:
+    """Convert normalized [ymin, xmin, ymax, xmax] (0..1000) to pixel [x0, y0, x1, y1]."""
+    y0, x0, y1, x1 = box
+    px0 = max(0, min(width - 1, int(round(x0 / 1000.0 * width))))
+    py0 = max(0, min(height - 1, int(round(y0 / 1000.0 * height))))
+    px1 = max(px0 + 1, min(width, int(round(x1 / 1000.0 * width))))
+    py1 = max(py0 + 1, min(height, int(round(y1 / 1000.0 * height))))
+    return px0, py0, px1, py1
+
+
+def polygon_stone_mask(
+    stones: list[dict[str, Any]],
+    width: int,
+    height: int,
+    mask_inset: float = 0.08,
+) -> np.ndarray:
+    """Build a binary uint8 mask (255 = stone, 0 = non-stone) from reviewed contours or fallback ellipses."""
+    mask = Image.new("L", (width, height), 0)
+    draw = ImageDraw.Draw(mask)
+
+    for stone in stones:
+        points = stone.get("contour") or []
+        if len(points) < 3:
+            y0, x0, y1, x1 = stone["box"]
+            cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+            rx, ry = (x1 - x0) / 2.0, (y1 - y0) / 2.0
+            angles = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+            points = [[cx + rx * float(np.cos(t)), cy + ry * float(np.sin(t))] for t in angles]
+
+        arr = np.asarray(points, dtype=np.float64)
+        center = arr.mean(axis=0)
+        shrunk = center + (arr - center) * (1.0 - max(0.0, min(0.4, mask_inset)))
+        poly = [(float(x) / 1000.0 * width, float(y) / 1000.0 * height) for x, y in shrunk]
+        if len(poly) >= 3:
+            draw.polygon(poly, fill=255)
+
+    return np.asarray(mask, dtype=np.uint8)
+
+
+def erode_mask_for_prongs(mask: np.ndarray, radius_px: int = 2) -> np.ndarray:
+    """Gently shrink a binary stone mask so thin overlapping prongs and bezel walls survive."""
+    if radius_px <= 0:
+        return mask
+    size = radius_px * 2 + 1
+    eroded = Image.fromarray(mask, mode="L").filter(ImageFilter.MinFilter(size=size))
+    return np.asarray(eroded, dtype=np.uint8)
+
+
+def estimate_metal_seat_rgb(rgba: np.ndarray, stone_mask: np.ndarray) -> tuple[int, int, int]:
+    """Sample opaque non-stone ring metal pixels to compute a realistic darkened empty-seat tone."""
+    alpha = rgba[:, :, 3]
+    metal_region = (alpha >= 200) & (stone_mask < 128)
+    if not np.any(metal_region):
+        return (78, 72, 64)
+
+    rgb = rgba[:, :, :3][metal_region]
+    lum = 0.299 * rgb[:, 0] + 0.587 * rgb[:, 1] + 0.114 * rgb[:, 2]
+    valid = (lum > 18) & (lum < 242)
+    samples = rgb[valid] if np.count_nonzero(valid) >= 20 else rgb
+    med = np.median(samples, axis=0)
+    scale = 0.48
+    return (
+        int(np.clip(round(float(med[0]) * scale), 24, 130)),
+        int(np.clip(round(float(med[1]) * scale), 24, 130)),
+        int(np.clip(round(float(med[2]) * scale), 24, 130)),
+    )
+
+
+def apply_recessed_metal_seat(
+    rgba_image: Image.Image,
+    stone_mask: np.ndarray,
+    feather_radius: float = 1.5,
+) -> tuple[Image.Image, tuple[int, int, int]]:
+    """
+    Replace stone pixels inside an RGBA ring image with a darkened, softly feathered
+    recessed metal seat while keeping the ring silhouette and prongs opaque.
+    """
+    rgba = np.asarray(rgba_image.convert("RGBA"), dtype=np.uint8).copy()
+    if stone_mask.shape[:2] != rgba.shape[:2]:
+        raise ValueError("stone_mask shape must match rgba_image dimensions")
+
+    seat_rgb = estimate_metal_seat_rgb(rgba, stone_mask)
+    if not np.any(stone_mask > 0):
+        return Image.fromarray(rgba, mode="RGBA"), seat_rgb
+
+    # Restrict edits to opaque foreground pixels so background transparency stays clean.
+    fg_stone = np.where(rgba[:, :, 3] >= 128, stone_mask, 0).astype(np.uint8)
+    soft_mask = Image.fromarray(fg_stone, mode="L")
+    if feather_radius > 0:
+        soft_mask = soft_mask.filter(ImageFilter.GaussianBlur(radius=feather_radius))
+
+    blend = (np.asarray(soft_mask, dtype=np.float32) / 255.0)[:, :, None]
+    seat = np.asarray(seat_rgb, dtype=np.float32)[None, None, :]
+    out_rgb = rgba[:, :, :3].astype(np.float32) * (1.0 - blend) + seat * blend
+    rgba[:, :, :3] = np.clip(np.round(out_rgb), 0, 255).astype(np.uint8)
+    return Image.fromarray(rgba, mode="RGBA"), seat_rgb
+
+
+def rescue_blurry_ring_alpha(rgb_image: Image.Image, rembg_rgba: Image.Image) -> Image.Image:
+    """
+    Prevent background removal from erasing soft/blurry sections of thin ring bands
+    on uniform studio backdrops by rescuing foreground pixels that clearly differ from corners.
+    """
+    rgb = np.asarray(rgb_image.convert("RGB"), dtype=np.float32)
+    rgba = np.asarray(rembg_rgba.convert("RGBA"), dtype=np.uint8).copy()
+    h, w = rgb.shape[:2]
+
+    # Sample the 4 corners to detect if the backdrop is relatively uniform.
+    patch = max(8, min(h, w) // 20)
+    corners = np.concatenate([
+        rgb[:patch, :patch].reshape(-1, 3),
+        rgb[:patch, -patch:].reshape(-1, 3),
+        rgb[-patch:, :patch].reshape(-1, 3),
+        rgb[-patch:, -patch:].reshape(-1, 3),
+    ], axis=0)
+    bg_std = float(np.std(corners))
+    if bg_std < 18.0:
+        bg_med = np.median(corners, axis=0)
+        dist = np.linalg.norm(rgb - bg_med[None, None, :], axis=2)
+        chroma = np.max(rgb, axis=2) - np.min(rgb, axis=2)
+        # Rescue chromatic blurry bands (e.g. rose/yellow gold) or high-contrast dark metal,
+        # while ignoring neutral-grey drop-shadows on white/light studio backdrops.
+        rescued = (((chroma >= 14.0) & (dist > 24.0)) | (dist > 95.0)) & (rgba[:, :, 3] < 220)
+        rgba[:, :, 3] = np.where(rescued, 255, rgba[:, :, 3]).astype(np.uint8)
+        # Suppress faint background halo specks.
+        rgba[:, :, 3] = np.where(rgba[:, :, 3] < 24, 0, rgba[:, :, 3]).astype(np.uint8)
+    return Image.fromarray(rgba, mode="RGBA")
+
+
+def strip_bottom_drop_shadow(rgba_image: Image.Image) -> Image.Image:
+    """Remove dark neutral floor drop-shadow blobs under the bottom of a studio ring cutout."""
+    arr = np.asarray(rgba_image.convert("RGBA"), dtype=np.uint8).copy()
+    alpha = arr[:, :, 3]
+    ys, _ = np.where(alpha > 24)
+    if len(ys) < 20:
+        return rgba_image
+    y_min, y_max = int(ys.min()), int(ys.max())
+    # Only inspect the lowest 14% of the silhouette where studio floor shadows appear
+    y_cut = y_min + int((y_max - y_min) * 0.86)
+    rgb = arr[y_cut:, :, :3].astype(np.float32)
+    lum = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
+    chroma = rgb.max(axis=2) - rgb.min(axis=2)
+    shadow_mask = (arr[y_cut:, :, 3] > 0) & (lum < 28.0) & (chroma < 18.0)
+    arr[y_cut:, :, 3] = np.where(shadow_mask, 0, arr[y_cut:, :, 3])
+    return Image.fromarray(arr, mode="RGBA")
+
+
+def center_pad_rgba(rgba_image: Image.Image, target_size: int = 1024, margin_ratio: float = 0.08) -> Image.Image:
+    """Tightly crop to the ring alpha bounding box and center-pad into a square RGBA image."""
+    rgba = rgba_image.convert("RGBA")
+    alpha = np.asarray(rgba.getchannel("A"))
+    ys, xs = np.where(alpha > 24)
+    if len(xs) == 0 or len(ys) == 0:
+        return rgba.resize((target_size, target_size), Image.Resampling.LANCZOS)
+
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    cropped = rgba.crop((x0, y0, x1, y1))
+    inner = int(round(target_size * (1.0 - 2.0 * margin_ratio)))
+    cw, ch = cropped.size
+    scale = min(inner / max(1, cw), inner / max(1, ch))
+    nw, nh = max(1, int(round(cw * scale))), max(1, int(round(ch * scale)))
+    resized = cropped.resize((nw, nh), Image.Resampling.LANCZOS)
+
+    canvas = Image.new("RGBA", (target_size, target_size), (0, 0, 0, 0))
+    canvas.paste(resized, ((target_size - nw) // 2, (target_size - nh) // 2), resized)
+    return canvas
+
+
+def select_trellis2_pipeline_type(vram_gib: float) -> str:
+    """Pick the highest-fidelity TRELLIS.2 cascade that fits available GPU VRAM."""
+    if vram_gib >= 20.0:
+        return "1024_cascade"
+    return "512"
+
+
+def inspect_glb_mesh(glb_path: Path) -> dict[str, Any]:
+    """Load an exported GLB and return objective geometric integrity statistics."""
+    import trimesh
+
+    loaded = trimesh.load(str(glb_path), force="scene")
+    geometries = list(loaded.geometry.values()) if isinstance(loaded, trimesh.Scene) else [loaded]
+    if not geometries:
+        raise ValueError("GLB reload produced no geometry")
+
+    verts = sum(int(len(g.vertices)) for g in geometries)
+    faces = sum(int(len(g.faces)) for g in geometries)
+    bounds = loaded.bounds if hasattr(loaded, "bounds") and loaded.bounds is not None else geometries[0].bounds
+    extents = [round(float(x), 4) for x in (bounds[1] - bounds[0])]
+
+    # Count actual 3D spatial connected components (merge UV-seam duplicate vertices first!)
+    topo_components = 0
+    for g in geometries:
+        try:
+            welded = g.copy()
+            welded.merge_vertices(merge_tex=True, merge_norm=True)
+            parts = welded.split(only_watertight=False)
+            # Ignore tiny floating dust specs (< 1% of total faces) when counting major components
+            major = [p for p in parts if len(p.faces) >= max(50, int(faces * 0.01))]
+            topo_components += max(1, len(major))
+        except Exception:
+            topo_components += 1
+
+    return {
+        "vertices": verts,
+        "faces": faces,
+        "watertight": bool(all(getattr(g, "is_watertight", False) for g in geometries)),
+        "components": int(topo_components),
+        "extents": extents,
+        "fragmented": topo_components > 1,
+        "glbReloaded": True,
+    }
+
+
+def validate_ring_mesh_integrity(glb_path: Path, min_faces: int = 2000) -> dict[str, Any]:
+    """
+    Gate 2 Automated 3D Mesh Integrity Check:
+    Verifies (1) single intact component (not shattered), (2) genuine open inner
+    finger bore (center of ring plane is empty, not filled solid), and (3) valid
+    finite geometry and non-degenerate aspect ratio.
+    """
+    import trimesh
+
+    stats = inspect_glb_mesh(glb_path)
+    loaded = trimesh.load(str(glb_path), force="scene")
+    geometries = list(loaded.geometry.values()) if isinstance(loaded, trimesh.Scene) else [loaded]
+    all_verts = np.vstack([np.asarray(g.vertices, dtype=np.float64) for g in geometries if len(g.vertices) > 0])
+
+    finite_ok = bool(np.all(np.isfinite(all_verts)))
+    ext = np.asarray(stats["extents"], dtype=np.float64)
+    max_ext = float(np.max(ext)) if len(ext) == 3 else 0.0
+    min_ext = float(np.min(ext)) if len(ext) == 3 else 0.0
+    proportions_ok = bool(finite_ok and stats["faces"] >= min_faces and max_ext > 1e-4 and (min_ext / max_ext) >= 0.08)
+
+    # Finger-hole openness check: project vertices onto the two largest principal axes
+    # (the ring plane) and verify the central 24% core around the ring centroid is empty.
+    centered = all_verts - all_verts.mean(axis=0, keepdims=True)
+    cov = np.cov(centered.T)
+    eigvals, eigvecs = np.linalg.eigh(cov)
+    # Two largest axes span the ring hoop; smallest axis is through the finger hole
+    plane_u = eigvecs[:, 2]
+    plane_v = eigvecs[:, 1]
+    proj_u = centered @ plane_u
+    proj_v = centered @ plane_v
+    radius_est = float(np.percentile(np.hypot(proj_u, proj_v), 92))
+    # Shift along crown-to-shank axis slightly toward the hoop center (median of U/V)
+    cu = float(np.median(proj_u))
+    cv = float(np.median(proj_v))
+    core_dist = np.hypot(proj_u - cu, proj_v - cv)
+    core_ratio = float(np.mean(core_dist < (radius_est * 0.34))) if radius_est > 1e-5 else 1.0
+    has_open_finger_hole = bool(core_ratio < 0.015)
+
+    single_component = bool(stats["components"] == 1)
+    defects: list[str] = []
+    if not single_component:
+        defects.append(f"Mesh split into {stats['components']} major components (expected 1 intact ring).")
+    if not has_open_finger_hole:
+        defects.append(f"Inner finger bore appears filled or occluded (core vertex ratio {core_ratio:.3f}).")
+    if not proportions_ok:
+        defects.append(f"Degenerate mesh geometry (faces={stats['faces']}, extents={stats['extents']}).")
+
+    passed = bool(single_component and has_open_finger_hole and proportions_ok)
+    return {
+        "pass": passed,
+        "checks": {
+            "singleComponent": single_component,
+            "hasOpenFingerHole": has_open_finger_hole,
+            "proportionsOk": proportions_ok,
+            "coreVertexRatio": round(core_ratio, 4),
+        },
+        "defects": defects,
+        "stats": stats,
+    }

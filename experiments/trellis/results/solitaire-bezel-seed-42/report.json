@@ -1,0 +1,185 @@
+{
+  "status": "matrix_finished_requires_review",
+  "seed": 42,
+  "checkpoint_revision": "25e0d31ffbebe4b5a97464dd851910efc3002d96",
+  "view_provenance": "shared_proxy",
+  "proxy_revision": "cf4e7fe36362dcec140c7774c6ad9a598b47ce5c217cf49472032e7ce0ab23ba",
+  "view_labels": [
+    "front",
+    "side",
+    "top",
+    "rear"
+  ],
+  "input_review": {
+    "reviewer": "Codex agent visual inspection",
+    "human_review": false,
+    "mask_revision": "v3; removed visible stone-edge remnants; outer bezel retained",
+    "proxy_review": "All four renders inspected; approximate common proxy, all hidden geometry inferred, no measured dimensions",
+    "confidence": "qualitative experimental input; not calibrated ground truth"
+  },
+  "inputs": {
+    "A": [
+      {
+        "path": "/content/drive/MyDrive/RoyalBrilliance_VisionToCAD/experiments/solitaire_bezel/inputs/original.jpg",
+        "sha256": "a2dce673264ecfd7038a4b712ae84fa7694248cc530e5fe6ce5213e4aec0e0bd"
+      }
+    ],
+    "B": [
+      {
+        "path": "/content/drive/MyDrive/RoyalBrilliance_VisionToCAD/experiments/solitaire_bezel/comparison-inputs-v3/metal-only.png",
+        "sha256": "f6e2e04960d815292b8e51389726f304eeafb097b40c9eb61d454647a5c89016"
+      }
+    ],
+    "C": [
+      {
+        "path": "/content/drive/MyDrive/RoyalBrilliance_VisionToCAD/experiments/solitaire_bezel/comparison-inputs-v3/metal-front.png",
+        "sha256": "7c1396a08eb30e0af2558662ba8b25b3636314c9937083cd4e6598a34c28d4bd"
+      },
+      {
+        "path": "/content/drive/MyDrive/RoyalBrilliance_VisionToCAD/experiments/solitaire_bezel/comparison-inputs-v3/metal-side.png",
+        "sha256": "3b8c598a800cc364725d39caf645e88b797b0c3a47a487ffb0064f542078895f"
+      },
+      {
+        "path": "/content/drive/MyDrive/RoyalBrilliance_VisionToCAD/experiments/solitaire_bezel/comparison-inputs-v3/metal-top.png",
+        "sha256": "a8a4ec86b1a9980f494feb70115ecdc8c502d0cd59234cc6a1cc0faa76af304b"
+      },
+      {
+        "path": "/content/drive/MyDrive/RoyalBrilliance_VisionToCAD/experiments/solitaire_bezel/comparison-inputs-v3/metal-rear.png",
+        "sha256": "7a1a7c56db2929ccc3943d8e66f10337cdbb157465ca8ee781de4749cc847bd5"
+      }
+    ]
+  },
+  "runs": [
+    {
+      "group": "A",
+      "mode": "single",
+      "status": "generated_unreviewed",
+      "preprocessing": "Official pipeline.preprocess_image applied once; processed inputs preserved",
+      "settings": {
+        "seed": 42,
+        "formats": [
+          "mesh"
+        ],
+        "preprocess_image": false,
+        "sparse_structure_sampler_params": {
+          "steps": 12,
+          "cfg_strength": 7.5
+        },
+        "slat_sampler_params": {
+          "steps": 12,
+          "cfg_strength": 3
+        }
+      },
+      "elapsed_seconds": 16.118574953000007,
+      "peak_allocated_vram_bytes": 10720381952,
+      "peak_reserved_vram_bytes": 12889096192,
+      "artifact": "/content/drive/MyDrive/RoyalBrilliance_VisionToCAD/experiments/solitaire_bezel/comparison-seed-42/A-single.obj",
+      "glb_artifact": "/content/drive/MyDrive/RoyalBrilliance_VisionToCAD/experiments/solitaire_bezel/comparison-seed-42/A-single.glb",
+      "glb_reloaded": true,
+      "is_watertight": true,
+      "vertices": 193004,
+      "faces": 386008
+    },
+    {
+      "group": "B",
+      "mode": "single",
+      "status": "generated_unreviewed",
+      "preprocessing": "Official pipeline.preprocess_image applied once; processed inputs preserved",
+      "settings": {
+        "seed": 42,
+        "formats": [
+          "mesh"
+        ],
+        "preprocess_image": false,
+        "sparse_structure_sampler_params": {
+          "steps": 12,
+          "cfg_strength": 7.5
+        },
+        "slat_sampler_params": {
+          "steps": 12,
+          "cfg_strength": 3
+        }
+      },
+      "elapsed_seconds": 13.443990665000001,
+      "peak_allocated_vram_bytes": 10694886400,
+      "peak_reserved_vram_bytes": 12794724352,
+      "artifact": "/content/drive/MyDrive/RoyalBrilliance_VisionToCAD/experiments/solitaire_bezel/comparison-seed-42/B-single.obj",
+      "glb_artifact": "/content/drive/MyDrive/RoyalBrilliance_VisionToCAD/experiments/solitaire_bezel/comparison-seed-42/B-single.glb",
+      "glb_reloaded": true,
+      "is_watertight": true,
+      "vertices": 185020,
+      "faces": 370048
+    },
+    {
+      "group": "C",
+      "mode": "stochastic",
+      "status": "generated_unreviewed",
+      "preprocessing": "Official pipeline.preprocess_image applied once; processed inputs preserved",
+      "settings": {
+        "seed": 42,
+        "formats": [
+          "mesh"
+        ],
+        "preprocess_image": false,
+        "sparse_structure_sampler_params": {
+          "steps": 12,
+          "cfg_strength": 7.5
+        },
+        "slat_sampler_params": {
+          "steps": 12,
+          "cfg_strength": 3
+        }
+      },
+      "elapsed_seconds": 15.538420580000093,
+      "peak_allocated_vram_bytes": 10788686336,
+      "peak_reserved_vram_bytes": 13017022464,
+      "artifact": "/content/drive/MyDrive/RoyalBrilliance_VisionToCAD/experiments/solitaire_bezel/comparison-seed-42/C-stochastic.obj",
+      "glb_artifact": "/content/drive/MyDrive/RoyalBrilliance_VisionToCAD/experiments/solitaire_bezel/comparison-seed-42/C-stochastic.glb",
+      "glb_reloaded": true,
+      "is_watertight": false,
+      "vertices": 247902,
+      "faces": 495636
+    },
+    {
+      "group": "C",
+      "mode": "multidiffusion",
+      "status": "generated_unreviewed",
+      "preprocessing": "Official pipeline.preprocess_image applied once; processed inputs preserved",
+      "settings": {
+        "seed": 42,
+        "formats": [
+          "mesh"
+        ],
+        "preprocess_image": false,
+        "sparse_structure_sampler_params": {
+          "steps": 12,
+          "cfg_strength": 7.5
+        },
+        "slat_sampler_params": {
+          "steps": 12,
+          "cfg_strength": 3
+        }
+      },
+      "elapsed_seconds": 34.8951837919999,
+      "peak_allocated_vram_bytes": 10382743040,
+      "peak_reserved_vram_bytes": 12022972416,
+      "artifact": "/content/drive/MyDrive/RoyalBrilliance_VisionToCAD/experiments/solitaire_bezel/comparison-seed-42/C-multidiffusion.obj",
+      "glb_artifact": "/content/drive/MyDrive/RoyalBrilliance_VisionToCAD/experiments/solitaire_bezel/comparison-seed-42/C-multidiffusion.glb",
+      "glb_reloaded": true,
+      "is_watertight": true,
+      "vertices": 109318,
+      "faces": 218644
+    }
+  ],
+  "deployment": {
+    "commit": "193e0502b5cb3eb5997ec457d5340e95d09b158e",
+    "pipeline_source": "/content/jewel-trellis-src/trellis/pipelines/trellis_image_to_3d.py",
+    "source_sha256": "a9a6eab500dd0693f6f5aa86d42291a4921596988c5c6460aa17fad6fe66b833",
+    "run_multi_image": true,
+    "signature": "(self, images: List[PIL.Image.Image], num_samples: int = 1, seed: int = 42, sparse_structure_sampler_params: dict = {}, slat_sampler_params: dict = {}, formats: List[str] = ['mesh', 'gaussian', 'radiance_field'], preprocess_image: bool = True, mode: Literal['stochastic', 'multidiffusion'] = 'stochastic') -> dict",
+    "torch": "2.4.0+cu118",
+    "cuda": "11.8",
+    "gpu": "Tesla T4",
+    "vram_bytes": 15637086208
+  }
+}

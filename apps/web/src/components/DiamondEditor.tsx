@@ -1,0 +1,25 @@
+'use client';
+import {useEffect,useState} from 'react';
+import {initialAssembly,type Assembly,type AssemblyStone} from '@/lib/assembly';
+import type {LabSession} from '@/lib/lab-schema';
+
+export default function DiamondEditor({jobId,session,onChange,showStones,setShowStones}:{jobId:string;session:LabSession;onChange:(a:Assembly)=>void;showStones:boolean;setShowStones:(v:boolean)=>void}){
+  const [assembly,setAssembly]=useState<Assembly|null>(null),[selected,setSelected]=useState(''),[notice,setNotice]=useState('');
+  useEffect(()=>{let active=true;fetch(`/api/jobs/${jobId}/assembly`).then(async r=>{const a=await r.json();if(!r.ok)throw new Error(a.error);if(active){setAssembly(a);setSelected(a.stones[0]?.id??'');}}).catch(e=>{if(active)setNotice(e.message);});return()=>{active=false;};},[jobId]);
+  useEffect(()=>{if(assembly)onChange(assembly);},[assembly,onChange]);
+  if(!assembly)return <p className="muted tiny">{notice||'Loading gemstone layout…'}</p>;
+  const stone=assembly.stones.find(s=>s.id===selected);
+  function editStone(patch:Partial<AssemblyStone>){setAssembly(a=>a?{...a,stones:a.stones.map(s=>s.id===selected?{...s,...patch,basis:'manual'}:s)}:a);setNotice('Unsaved changes');}
+  async function save(){try{const r=await fetch(`/api/jobs/${jobId}/assembly`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(assembly)}),data=await r.json();if(!r.ok)throw new Error(data.error);setNotice('Assembly saved to this reconstruction');}catch(e){setNotice((e as Error).message);}}
+  function download(){const href=URL.createObjectURL(new Blob([JSON.stringify(assembly,null,2)],{type:'application/json'})),link=document.createElement('a');link.href=href;link.download='gemstone-assembly.json';link.click();setTimeout(()=>URL.revokeObjectURL(href),1000);}
+  return <section className="assembly-editor"><h3>Place separate diamonds</h3><p className="muted tiny">Initial positions use the inferred mounting template. Match the metal orientation and adjust each stone against the photo. Values are percentages of metal extent, not measured millimeters. Seats, prong contact and collision checks are pending.</p>
+    <div className="review-fields"><label>Gemstone<select aria-label="Assembly gemstone" value={selected} onChange={e=>setSelected(e.target.value)}>{assembly.stones.map(s=><option key={s.id} value={s.id}>{s.id} · {s.cut}{s.visible?'':' · not placed'}</option>)}</select></label><label className="checkbox"><input type="checkbox" checked={showStones} onChange={e=>setShowStones(e.target.checked)}/>Show diamonds</label></div>
+    <div className="assembly-fields">{(['X','Y','Z'] as const).map((axis,i)=><label key={axis}>Metal rotation {axis} °<input aria-label={`Metal rotation ${axis}`} type="number" min="-360" max="360" step="5" value={assembly.metalRotation[i]} onChange={e=>{const rotation=[...assembly.metalRotation] as [number,number,number];rotation[i]=Math.max(-360,Math.min(360,+e.target.value));setAssembly({...assembly,metalRotation:rotation});setNotice('Unsaved changes');}}/></label>)}</div>
+    {stone&&<><label className="checkbox"><input aria-label="Include selected gemstone" type="checkbox" checked={stone.visible} onChange={e=>editStone({visible:e.target.checked})}/>Include {stone.id} in assembly · {stone.basis} placement</label><label className="field-label">Gemstone color<input type="color" aria-label="Stone color" value={stone.color} onChange={e=>editStone({color:e.target.value})}/></label><div className="assembly-fields">
+      {(['X','Y','Z'] as const).map((axis,i)=><label key={axis}>Stone {axis} %<input aria-label={`Stone ${axis}`} type="number" min="-200" max="200" step="1" value={+(stone.position[i]!*100).toFixed(2)} onChange={e=>{const position=[...stone.position] as [number,number,number];position[i]=Math.max(-2,Math.min(2,+e.target.value/100));editStone({position});}}/></label>)}
+      {(['width','length','depth'] as const).map(axis=><label key={axis}>Stone {axis} %<input aria-label={`Stone ${axis}`} type="number" min=".5" max="150" step=".5" value={+(stone[axis]*100).toFixed(2)} onChange={e=>editStone({[axis]:Math.max(.005,Math.min(1.5,+e.target.value/100))})}/></label>)}
+      {(['X','Y','Z'] as const).map((axis,i)=><label key={axis}>Stone rotation {axis} °<input aria-label={`Stone rotation ${axis}`} type="number" min="-360" max="360" step="5" value={stone.rotation[i]} onChange={e=>{const rotation=[...stone.rotation] as [number,number,number];rotation[i]=Math.max(-360,Math.min(360,+e.target.value));editStone({rotation});}}/></label>)}
+    </div></>}
+    <div className="button-row"><button className="secondary" onClick={save}>Save diamond placement</button><button className="text-link" onClick={download}>Download placement JSON</button><button className="text-link" onClick={()=>{setAssembly(initialAssembly(session,jobId));setNotice('Inferred layout restored; save to keep it');}}>Reset inferred layout</button><span className="muted tiny" role="status">{notice}</span></div>
+  </section>;
+}

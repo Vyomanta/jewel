@@ -1,0 +1,44 @@
+{
+  "status": "completed",
+  "mode": "single",
+  "manufacturingReady": false,
+  "physicalScaleKnown": false,
+  "stage": "Mesh generated; visual and mechanical review required",
+  "sourceCommit": "193e0502b5cb3eb5997ec457d5340e95d09b158e",
+  "checkpointRevision": "25e0d31ffbebe4b5a97464dd851910efc3002d96",
+  "torch": "2.4.0+cu118",
+  "cuda": "11.8",
+  "gpu": "Tesla T4",
+  "runMultiImage": true,
+  "pipelineSource": "/content/jewel-trellis-src/trellis/pipelines/trellis_image_to_3d.py",
+  "loadSeconds": 75.80209093300004,
+  "settings": {
+    "seed": 42,
+    "formats": [
+      "mesh"
+    ],
+    "preprocess_image": false,
+    "sparse_structure_sampler_params": {
+      "steps": 12,
+      "cfg_strength": 7.5
+    },
+    "slat_sampler_params": {
+      "steps": 12,
+      "cfg_strength": 3
+    }
+  },
+  "inferenceSeconds": 15.761539472000095,
+  "peakAllocatedGiB": 9.992369174957275,
+  "peakReservedGiB": 12.037109375,
+  "vertices": 174620,
+  "faces": 349244,
+  "watertight": true,
+  "components": 2,
+  "units": "uncalibrated model coordinates",
+  "glbReloaded": true,
+  "proxyRevision": "0cb321e1372d833610ce00d310882251a0d1dcd478709a2f38be3d7043901e89",
+  "inputSha256": "27e2cb8b65509aae4d8d0a412465caf17fd11efab879f693dc00c9588adb2991",
+  "inputRevision": "06bc331a6d685bc3e63dd048639157c50d07b0fc17c98666b9204cfb3d3bc632",
+  "modelSha256": "646de31863b9945fbebf25c702979ae2cea329b2a15c3b9b96ff4ed6d7c1fac4",
+  "jobId": "bccaed11-3607-451e-b011-740fe261aab5"
+}

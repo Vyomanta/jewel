@@ -1,0 +1,154 @@
+[
+  {
+    "file": "A-single.glb",
+    "sha256": "c5f333c35e7946c1386b81a532448c7249581353ed042c5119062b374af3ad44",
+    "vertices": 193004,
+    "faces": 386008,
+    "finite_vertices": true,
+    "valid_face_indices": true,
+    "connected_components": 2,
+    "largest_component_face_counts": [
+      225440,
+      160568
+    ],
+    "watertight": true,
+    "winding_consistent": true,
+    "euler_number": 0,
+    "bounds_uncalibrated_model_units": [
+      [
+        -0.42538368701934814,
+        -0.49928608536720276,
+        -0.10294319689273834
+      ],
+      [
+        0.42542847990989685,
+        0.5001111626625061,
+        0.11634388566017151
+      ]
+    ],
+    "manufacturing_ready": false,
+    "unchecked": [
+      "self intersections",
+      "physical scale",
+      "setting support",
+      "minimum wall thickness",
+      "photo accuracy"
+    ],
+    "preview_returncode": 0,
+    "preview_log": "{'renderer': 'llvmpipe (LLVM 20.1.2, 256 bits)', 'output': '/content/drive/MyDrive/RoyalBrilliance_VisionToCAD/experiments/solitaire_bezel/comparison-seed-42/A-single.review.png', 'faces': 386008}\n"
+  },
+  {
+    "file": "B-single.glb",
+    "sha256": "85198835e5537e7378a8fbd0765ae820c2a5b1a51c22d44387a82c89b658ef48",
+    "vertices": 185020,
+    "faces": 370048,
+    "finite_vertices": true,
+    "valid_face_indices": true,
+    "connected_components": 1,
+    "largest_component_face_counts": [
+      370048
+    ],
+    "watertight": true,
+    "winding_consistent": true,
+    "euler_number": -4,
+    "bounds_uncalibrated_model_units": [
+      [
+        -0.4153830111026764,
+        -0.49936914443969727,
+        -0.09181801229715347
+      ],
+      [
+        0.41475334763526917,
+        0.4989265203475952,
+        0.09617440402507782
+      ]
+    ],
+    "manufacturing_ready": false,
+    "unchecked": [
+      "self intersections",
+      "physical scale",
+      "setting support",
+      "minimum wall thickness",
+      "photo accuracy"
+    ],
+    "preview_returncode": 0,
+    "preview_log": "{'renderer': 'llvmpipe (LLVM 20.1.2, 256 bits)', 'output': '/content/drive/MyDrive/RoyalBrilliance_VisionToCAD/experiments/solitaire_bezel/comparison-seed-42/B-single.review.png', 'faces': 370048}\n"
+  },
+  {
+    "file": "C-multidiffusion.glb",
+    "sha256": "5d7ded03972bcd98d8b13c2b9ecabc153600ce5a0f73b66320d7daab55e06f52",
+    "vertices": 109318,
+    "faces": 218644,
+    "finite_vertices": true,
+    "valid_face_indices": true,
+    "connected_components": 4,
+    "largest_component_face_counts": [
+      194128,
+      9416,
+      9324,
+      5776
+    ],
+    "watertight": true,
+    "winding_consistent": true,
+    "euler_number": -4,
+    "bounds_uncalibrated_model_units": [
+      [
+        -0.3931084871292114,
+        -0.4999902844429016,
+        -0.13284419476985931
+      ],
+      [
+        0.39310088753700256,
+        0.49877604842185974,
+        0.12134559452533722
+      ]
+    ],
+    "manufacturing_ready": false,
+    "unchecked": [
+      "self intersections",
+      "physical scale",
+      "setting support",
+      "minimum wall thickness",
+      "photo accuracy"
+    ],
+    "preview_returncode": 0,
+    "preview_log": "{'renderer': 'llvmpipe (LLVM 20.1.2, 256 bits)', 'output': '/content/drive/MyDrive/RoyalBrilliance_VisionToCAD/experiments/solitaire_bezel/comparison-seed-42/C-multidiffusion.review.png', 'faces': 218644}\n"
+  },
+  {
+    "file": "C-stochastic.glb",
+    "sha256": "c849acf4fbec6859e4a613c3c565ce00cc0dacba757274a4243082f864dd2610",
+    "vertices": 247902,
+    "faces": 495636,
+    "finite_vertices": true,
+    "valid_face_indices": true,
+    "connected_components": 1,
+    "largest_component_face_counts": [
+      495636
+    ],
+    "watertight": false,
+    "winding_consistent": true,
+    "euler_number": -32,
+    "bounds_uncalibrated_model_units": [
+      [
+        -0.45092782378196716,
+        -0.501270055770874,
+        -0.06283614784479141
+      ],
+      [
+        0.4511847496032715,
+        0.5012716054916382,
+        0.062130797654390335
+      ]
+    ],
+    "manufacturing_ready": false,
+    "unchecked": [
+      "self intersections",
+      "physical scale",
+      "setting support",
+      "minimum wall thickness",
+      "photo accuracy"
+    ],
+    "preview_returncode": 0,
+    "preview_log": "{'renderer': 'llvmpipe (LLVM 20.1.2, 256 bits)', 'output': '/content/drive/MyDrive/RoyalBrilliance_VisionToCAD/experiments/solitaire_bezel/comparison-seed-42/C-stochastic.review.png', 'faces': 495636}\n"
+  }
+]

@@ -1,0 +1,33 @@
+{
+  "observed_date": "2026-11-18",
+  "evidence": "Agent-executed notebook cells through official Colab MCP; reports also saved in mounted project Drive",
+  "gpu": "Tesla T4",
+  "vram_gib": 14.56,
+  "python": "3.10.22",
+  "torch": "2.4.0+cu118",
+  "torchvision": "0.19.0+cu118",
+  "xformers": "0.0.27.post2+cu118",
+  "fp16_attention_smoke_test": "passed",
+  "nvcc": "11.8.89",
+  "cuda_compiled_kernel": "passed",
+  "source_commit": "193e0502b5cb3eb5997ec457d5340e95d09b158e",
+  "flexicubes_commit": "815e075a2a400d06c48d94c347674344ed6ae5c5",
+  "run_multi_image_in_source": true,
+  "source_modes": ["stochastic", "multidiffusion"],
+  "checkpoint_manifest": {
+    "repository": "microsoft/TRELLIS-image-large",
+    "revision": "25e0d31ffbebe4b5a97464dd851910efc3002d96",
+    "file_count": 19,
+    "inspection": "Read existing manifest after authorized Drive mount; no new full hash pass in this milestone"
+  },
+  "runtime_pipeline_import": "passed",
+  "runtime_multi_image_modes": ["stochastic", "multidiffusion"],
+  "kaolin": "0.17.0",
+  "spconv": "2.3.8",
+  "pip_check": "passed",
+  "trellis_inference": "completed_single_image_trial_002",
+  "visual_review": "completed_qualitative_review_with_geometry_defects_recorded",
+  "multi_image_inference": "completed_four_images_both_stochastic_and_multidiffusion",
+  "results": "results/solitaire-bezel-seed-42/report.json",
+  "hybrid_method_validation": "pending_independent_CAD_assembly_and_calibrated_benchmark"
+}

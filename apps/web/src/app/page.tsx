@@ -1,0 +1,780 @@
+'use client';
+import { useEffect, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
+import type { Job, LabSession, Mode, Stone } from '@/lib/lab-schema';
+import { stonePolygon } from '@/lib/lab-schema';
+import StoneReview from '@/components/StoneReview';
+import SemimountStep from '@/components/SemimountStep';
+import VendorHandoff from '@/components/VendorHandoff';
+import { maskIssue } from '@/lib/mask-quality';
+import { relayMatchesJob, type RelayScope } from '@/lib/relay-queue';
+import { DEFAULT_RING_SIZE_US, RING_SIZES, ringSizeToMm } from '@/lib/reconstruction/ring-calibration';
+
+const MetalViewer = dynamic(() => import('@/components/ModelReview'), {
+  ssr: false,
+  loading: () => <div className="loading-panel">Preparing the 3D viewer…</div>,
+});
+const SemimountShowcase = dynamic(() => import('@/components/SemimountShowcase'), {
+  ssr: false,
+  loading: () => <div className="loading-panel">Loading preloaded 3D semi-mount showcase…</div>,
+});
+
+async function api<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, init);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error ?? 'The request failed.');
+  return data as T;
+}
+
+function Icon({ kind = 'diamond' }: { kind?: string }) {
+  return (
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+      {kind === 'upload' ? (
+        <path d="M12 16V3m-5 5 5-5 5 5M4 15v6h16v-6" />
+      ) : kind === 'layers' ? (
+        <path d="m12 3 10 5-10 5L2 8l10-5ZM2 12l10 5 10-5M2 16l10 5 10-5" />
+      ) : (
+        <path d="m6 4-4 5 10 12L22 9l-4-5H6ZM2 9h20M6 4l6 17 6-17M9 4l3 5 3-5" />
+      )}
+    </svg>
+  );
+}
+
+function ImageCard({ name, url, detail, badge }: { name: string; url: string; detail: string; badge?: string }) {
+  return (
+    <article className="image-card">
+      <a href={url} target="_blank" rel="noreferrer" className="study-image">
+        <img src={url} alt={name} />
+      </a>
+      <div className="image-caption">
+        <div>
+          <h3>{name}</h3>
+          <p>{detail}</p>
+        </div>
+        {badge && <span className="badge">{badge}</span>}
+        <a href={`${url}${url.includes('?') ? '&' : '?'}download=1`} className="download-icon" aria-label={`Download ${name}`}>
+          ↓
+        </a>
+      </div>
+    </article>
+  );
+}
+
+type StudioStep = 'study' | 'semimount' | 'studio3d' | 'vendor';
+
+export default function Page() {
+  const fileInput = useRef<HTMLInputElement>(null);
+  const resultInput = useRef<HTMLInputElement>(null);
+
+  const [file, setFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState('');
+  const [ringSizeUs, setRingSizeUs] = useState<number>(DEFAULT_RING_SIZE_US);
+  const [targetMetal, setTargetMetal] = useState<string>('18K Yellow Gold');
+
+  const [session, setSession] = useState<LabSession | null>(null);
+  const [stones, setStones] = useState<Stone[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
+
+  const [relay, setRelay] = useState<{ phase: string; message: string; scope?: RelayScope | null }>({
+    phase: 'offline',
+    message: 'Single Colab L4 MCP link standby.',
+  });
+  useEffect(() => {
+    const refresh = () => fetch('/api/colab/status').then(r => r.json()).then(setRelay).catch(() => {});
+    refresh();
+    const timer = setInterval(refresh, 5000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const [busy, setBusy] = useState('');
+  const [exportingCad, setExportingCad] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [step, setStep] = useState<StudioStep>('study');
+
+  const [config, setConfig] = useState<{ visionConfigured: boolean; visionModel: string | null } | null>(null);
+  const [job, setJob] = useState<Job | null>(null);
+  const [mode, setMode] = useState<Mode>('single');
+  const [inset, setInset] = useState(0.08);
+  const [reviewed, setReviewed] = useState(false);
+
+  useEffect(() => {
+    api<typeof config>('/api/config')
+      .then(setConfig)
+      .catch(() => setError('The local server is unavailable.'));
+    const saved = new URLSearchParams(window.location.search).get('session');
+    if (saved) {
+      api<LabSession & { latestJob?: Job }>(`/api/sessions/${saved}`)
+        .then(s => {
+          setSession(s);
+          if (s.ringSizeUs) setRingSizeUs(s.ringSizeUs);
+          if (s.targetMetal) setTargetMetal(s.targetMetal);
+          setStones(s.analysis?.stones ?? []);
+          setSelected((s.analysis?.stones ?? []).map(x => x.id));
+          if (s.analysisError && !s.analysis) setError(s.analysisError);
+          const requested = new URLSearchParams(window.location.search).get('job');
+          if (requested) {
+            api<Job>(`/api/jobs/${requested}`)
+              .then(j => {
+                if (j.sessionId !== s.id) throw new Error('This job belongs to a different ring session.');
+                setJob(j);
+                setStep(j.status === 'completed' ? 'studio3d' : 'semimount');
+              })
+              .catch(e => setError(e.message));
+          } else if (s.latestJob) {
+            setJob(s.latestJob);
+            setStep(s.latestJob.status === 'completed' ? 'studio3d' : 'semimount');
+          } else if (s.semimountUrl) {
+            setStep('semimount');
+          }
+        })
+        .catch(e => setError(e.message));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!file) {
+      setPreview('');
+      return;
+    }
+    const url = URL.createObjectURL(file);
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+
+  useEffect(() => {
+    if (!job || !['queued', 'processing'].includes(job.status)) return;
+    const timer = setInterval(() => {
+      api<Job>(`/api/jobs/${job.id}`)
+        .then(next => {
+          setJob(next);
+          if (next.status === 'completed') setStep('studio3d');
+        })
+        .catch(e => setError(e.message));
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [job?.id, job?.status]);
+
+  const running = !!job && ['queued', 'processing'].includes(job.status);
+  const relayConnected = ['ready', 'processing'].includes(relay.phase);
+  const relayCanRun = relayConnected && relayMatchesJob(relay.scope, job);
+
+  function choose(next: File | undefined) {
+    if (!next || busy || running) return;
+    window.history.replaceState(null, '', '/');
+    setFile(next);
+    setSession(null);
+    setJob(null);
+    setError('');
+    setNotice('');
+    setReviewed(false);
+    setStep('study');
+  }
+
+  async function study() {
+    if (!file && !session) return;
+    setError('');
+    setNotice('');
+    setBusy('Uploading & analyzing gemstones, cuts, and ring symmetry…');
+    setJob(null);
+    try {
+      let created = session;
+      if (!created) {
+        const form = new FormData();
+        form.append('image', file!);
+        form.append('ringSizeUs', String(ringSizeUs));
+        form.append('referenceDiameter', String(ringSizeToMm(ringSizeUs)));
+        form.append('targetMetal', targetMetal);
+        created = await api<LabSession>('/api/sessions', { method: 'POST', body: form });
+      }
+      setSession(created);
+      window.history.replaceState(null, '', `/?session=${created.id}`);
+      const analyzed = await api<LabSession>(`/api/sessions/${created.id}/analyze`, { method: 'POST' });
+      setSession(analyzed);
+      setStones(analyzed.analysis!.stones);
+      setSelected(analyzed.analysis!.stones.map(s => s.id));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function generateSemimount(hint: string) {
+    if (!session) return;
+    setError('');
+    setNotice('');
+    setBusy('Generating clean diamond-less hollow metal semi-mount…');
+    try {
+      const updated = await api<LabSession>(`/api/sessions/${session.id}/semimount`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hint }),
+      });
+      setSession(updated);
+      setNotice('Diamond-less semi-mount generated. Inspect the empty prong seats, then click Approve & Build 3D Hollow Metal.');
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function uploadSemimount(imgFile: File) {
+    if (!session) return;
+    setError('');
+    setNotice('');
+    setBusy('Uploading diamond-less hollow semi-mount image…');
+    try {
+      const form = new FormData();
+      form.append('image', imgFile);
+      const updated = await api<LabSession>(`/api/sessions/${session.id}/semimount`, {
+        method: 'POST',
+        body: form,
+      });
+      setSession(updated);
+      setNotice('Diamond-less semi-mount uploaded. Click Approve & Build 3D Hollow Metal to run TRELLIS.2 on your connected Colab L4.');
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function generateFluxPrompt(hint: string) {
+    if (!session) return;
+    setError('');
+    setNotice('');
+    setBusy('Inspecting ring photo with Vision to craft exact FLUX.2 prompt…');
+    try {
+      const res = await api<{ session: LabSession; prompt: string }>(`/api/sessions/${session.id}/flux-prompt`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...(hint.trim() ? { hint: hint.trim() } : {}) }),
+      });
+      setSession(res.session);
+      setNotice('Vision-authored FLUX.2 prompt ready. Review or edit it below, then run FLUX.2 on Colab L4.');
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function queueOpenSourceSemimount(hint: string, customPrompt?: string) {
+    if (!session) return;
+    setBusy('Queuing Vision prompt → FLUX.2 semi-mount + TRELLIS.2 3D on Colab L4…');
+    setError('');
+    setNotice('');
+    try {
+      const result = await api<Job>(`/api/sessions/${session.id}/jobs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'single',
+          reviewed: true,
+          generateOpenSourceSemimount: true,
+          ...(hint.trim() ? { semimountHint: hint.trim() } : {}),
+          ...(customPrompt && customPrompt.trim() ? { semimountPrompt: customPrompt.trim() } : {}),
+          maskInset: inset,
+          stones: stones.filter(s => selected.includes(s.id)),
+        }),
+      });
+      setJob(result);
+      window.history.replaceState(null, '', `/?session=${session.id}&job=${result.id}`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function queue3D(useSemimount: boolean) {
+    if (!session) return;
+    setBusy('Queuing hollow 3D metal reconstruction on Colab L4…');
+    setError('');
+    try {
+      const result = await api<Job>(`/api/sessions/${session.id}/jobs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'single',
+          reviewed: true,
+          useSemimount,
+          maskInset: inset,
+          stones: stones.filter(s => selected.includes(s.id)),
+        }),
+      });
+      setJob(result);
+      window.history.replaceState(null, '', `/?session=${session.id}&job=${result.id}`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function saveStones(edited: Stone[]) {
+    if (!session) return;
+    setBusy('Saving reviewed gemstones…');
+    setError('');
+    try {
+      const updated = await api<LabSession>(`/api/sessions/${session.id}/stones`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ revision: session.analysisRevision, stones: edited }),
+      });
+      setSession(updated);
+      setStones(updated.analysis!.stones);
+      setSelected(updated.analysis!.stones.map(s => s.id));
+      setReviewed(false);
+      setJob(null);
+      setNotice('Gemstone edits saved. Proceed to Step 2 to generate the diamond-less semi-mount.');
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function exportVendorCad() {
+    if (!job || !session) return;
+    setExportingCad(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await api<{ job: Job }>(`/api/jobs/${job.id}/cad-export`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ringSizeUs,
+          innerDiameterMm: ringSizeToMm(ringSizeUs),
+          targetMetal,
+        }),
+      });
+      setJob(res.job);
+      setNotice('Vendor CAD package generated (.3dm + .step + .stl + BOM spec). Ready to download or send to vendor.');
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setExportingCad(false);
+    }
+  }
+
+  async function importResult(importedFile: File | undefined) {
+    if (!importedFile || !job) return;
+    setBusy('Verifying imported Colab result…');
+    setError('');
+    try {
+      const form = new FormData();
+      form.append('result', importedFile);
+      const imported = await api<Job>(`/api/jobs/${job.id}/import`, { method: 'POST', body: form });
+      setJob(imported);
+      setStep('studio3d');
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy('');
+      if (resultInput.current) resultInput.current.value = '';
+    }
+  }
+
+  const analysis = session?.analysis;
+  const maskProblems = stones.filter(s => selected.includes(s.id)).map(maskIssue).filter(Boolean);
+  const has3D = job?.status === 'completed' && Boolean(job.modelUrl);
+
+  const stepsMeta: Array<{ id: StudioStep; num: string; title: string; sub: string; done: boolean; disabled: boolean }> = [
+    { id: 'study', num: '1', title: 'Upload & Detect', sub: 'Stones & symmetry', done: Boolean(analysis), disabled: false },
+    { id: 'semimount', num: '2', title: 'Semi-Mount', sub: 'Hollow metal target', done: Boolean(session?.semimountUrl), disabled: !analysis },
+    { id: 'studio3d', num: '3', title: '3D Customize', sub: 'Diamonds & finish', done: has3D, disabled: !has3D },
+    { id: 'vendor', num: '4', title: 'Vendor CAD', sub: '.3dm / .step handoff', done: Boolean(job?.cadPackageUrl), disabled: !has3D },
+  ];
+
+  return (
+    <div className="app-shell">
+      <main>
+        <div className="page-heading">
+          <div>
+            <p className="eyebrow">JEWELRY 3D &amp; VENDOR CAD STUDIO</p>
+            <h1>Photo to customizable 3D &amp; vendor CAD.</h1>
+            <p className="intro">
+              Detect every gemstone, generate a hollow metal semi-mount, customize CAD diamonds in 3D, and export a millimeter `.3dm` / `.step` package for jewelry CAD experts.
+            </p>
+          </div>
+          <span className={`colab-pill ${relayConnected ? 'online' : ''}`}>
+            <span className="status-dot" />
+            {relayConnected ? 'Colab L4 Connected' : 'Colab L4 Standby'}
+          </span>
+        </div>
+
+        <details className="showcase-toggle">
+          <summary>Preloaded 3-Stone Hollow Semi-Mount Showcase (Interactive 3D)</summary>
+          <SemimountShowcase />
+        </details>
+
+        <div className="studio-stepper" role="tablist" aria-label="Jewelry creation workflow">
+          {stepsMeta.map(s => (
+            <button
+              key={s.id}
+              role="tab"
+              aria-selected={step === s.id}
+              disabled={s.disabled}
+              className={`studio-step ${step === s.id ? 'active' : ''} ${s.done ? 'done' : ''}`}
+              onClick={() => setStep(s.id)}
+            >
+              <span className="step-num">{s.done && step !== s.id ? '✓' : s.num}</span>
+              <div>
+                <strong>{s.title}</strong>
+                <small>{s.sub}</small>
+              </div>
+            </button>
+          ))}
+        </div>
+
+        <div className="workspace">
+          <aside className="sidebar">
+            <section className="panel upload-panel">
+              <div className="section-title">
+                <span className="step">01</span>
+                <h2>Ring reference</h2>
+              </div>
+              <input
+                ref={fileInput}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="sr-only"
+                aria-label="Upload jewelry image"
+                disabled={!!busy || running}
+                onChange={e => choose(e.target.files?.[0])}
+              />
+              <button
+                className={`upload-zone ${preview || session ? 'has-image' : ''}`}
+                disabled={!!busy || running}
+                onClick={() => fileInput.current?.click()}
+                onDragOver={e => e.preventDefault()}
+                onDrop={e => {
+                  e.preventDefault();
+                  choose(e.dataTransfer.files[0]);
+                }}
+              >
+                {preview || session ? (
+                  <>
+                    <img src={preview || session!.imageUrl} alt="Uploaded jewelry photograph" />
+                    <span className="replace-label">Choose another photograph</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="upload-symbol">
+                      <Icon kind="upload" />
+                    </span>
+                    <strong>Drop ring photo here</strong>
+                    <span>or click to browse</span>
+                    <small>JPG, PNG or WebP · up to 10 MB</small>
+                  </>
+                )}
+              </button>
+              {file && <p className="filename">{file.name}</p>}
+
+              <label className="field-label" htmlFor="ring-size">
+                Target Ring Size <span>{ringSizeToMm(ringSizeUs)} mm bore</span>
+              </label>
+              <select
+                id="ring-size"
+                className="mode-select"
+                value={ringSizeUs}
+                disabled={!!busy || running}
+                onChange={e => setRingSizeUs(Number(e.target.value))}
+              >
+                {RING_SIZES.map(r => (
+                  <option key={r.us} value={r.us}>
+                    US {r.us} · EU {r.eu} ({r.innerDiameterMm} mm)
+                  </option>
+                ))}
+              </select>
+
+              <label className="field-label" htmlFor="target-metal">
+                Target Metal Alloy <span>For preview &amp; BOM</span>
+              </label>
+              <select
+                id="target-metal"
+                className="mode-select"
+                value={targetMetal}
+                disabled={!!busy || running}
+                onChange={e => setTargetMetal(e.target.value)}
+              >
+                <option value="18K Yellow Gold">18K Yellow Gold</option>
+                <option value="18K White Gold">18K White Gold</option>
+                <option value="18K Rose Gold">18K Rose Gold</option>
+                <option value="14K Yellow Gold">14K Yellow Gold</option>
+                <option value="14K White Gold">14K White Gold</option>
+                <option value="Platinum 950">Platinum 950</option>
+              </select>
+
+              <button
+                className="primary full"
+                disabled={(!file && !session) || !!busy || !!session?.analysis || !config?.visionConfigured || running}
+                onClick={study}
+              >
+                {busy ? <span className="spinner" /> : <Icon kind="layers" />}
+                {busy ? 'Analyzing ring…' : session?.analysis ? 'Ring analyzed ✓' : 'Analyze ring & stones'}
+                <span className="arrow">↗</span>
+              </button>
+              <p className="muted tiny">
+                Original image preserved untouched.{' '}
+                {session?.analysisModel || config?.visionModel
+                  ? `Vision: ${session?.analysisModel ?? config?.visionModel}.`
+                  : 'Configure GEMINI_API_KEY in .env.local.'}
+              </p>
+            </section>
+            {session && <p className="session-id">Session {session.id.slice(0, 8)} · US {ringSizeUs} ({ringSizeToMm(ringSizeUs)} mm)</p>}
+          </aside>
+
+          <section className="results" aria-live="polite">
+            {error && (
+              <div className="error" role="alert">
+                <strong>Needs attention</strong>
+                <p>{error}</p>
+              </div>
+            )}
+            {notice && <div className="notice">{notice}</div>}
+            {busy && (
+              <div className="progress-note">
+                <span className="spinner" />
+                {busy}
+              </div>
+            )}
+
+            {!analysis ? (
+              <section className="empty-state panel">
+                <p className="eyebrow">4-STEP JEWELRY PIPELINE</p>
+                <h2>Upload a ring photo to begin.</h2>
+                <p>
+                  We detect every gemstone, generate a hollow metal semi-mount, reconstruct the 3D ring on Colab L4, seat customizable CAD diamonds, and export editable `.3dm` / `.step` files for your CAD vendor.
+                </p>
+                <div className="empty-features">
+                  <span>Hollow semi-mount metal</span>
+                  <span>Independent CAD diamonds</span>
+                  <span>Exact mm .3dm &amp; .step export</span>
+                </div>
+              </section>
+            ) : (
+              <>
+                <div className="result-heading">
+                  <div>
+                    <p className="eyebrow">ACTIVE RING PROJECT</p>
+                    <h2>{analysis.title}</h2>
+                    <p>{analysis.summary}</p>
+                  </div>
+                  <span className="badge">{analysis.category}</span>
+                </div>
+
+                {step === 'study' && (
+                  <>
+                    <div className="stats">
+                      <div>
+                        <strong>{analysis.stones.length}</strong>
+                        <span>gemstones detected</span>
+                      </div>
+                      <div>
+                        <strong>US {ringSizeUs}</strong>
+                        <span>{ringSizeToMm(ringSizeUs)} mm inner bore</span>
+                      </div>
+                      <div>
+                        <strong>{analysis.symmetry?.isBilaterallySymmetric ? 'Symmetric' : 'Custom'}</strong>
+                        <span>{analysis.ring.shankStyle ?? 'ring'} · {analysis.ring.settingType}</span>
+                      </div>
+                    </div>
+
+                    <div className="button-row study-actions">
+                      <button className="primary" onClick={() => setStep('semimount')}>
+                        Next: Generate Diamond-Less Semi-Mount →
+                      </button>
+                      <a className="secondary" href={`/api/assets/${session.id}/analysis.json?download=1`}>
+                        Download Stone Blueprint JSON
+                      </a>
+                    </div>
+
+                    <div className="image-grid">
+                      {session.diagrams?.map(d => (
+                        <ImageCard key={`${d.name}-${session.analysisRevision}`} {...d} badge="Detected" />
+                      ))}
+                    </div>
+
+                    <StoneReview key={session.analysisRevision} session={session} disabled={!!busy || running} onSave={saveStones} />
+
+                    <section className="panel table-panel">
+                      <div className="section-title">
+                        <Icon />
+                        <h3>Detected gemstones ({stones.length})</h3>
+                      </div>
+                      <div className="table-scroll">
+                        <table>
+                          <thead>
+                            <tr>
+                              <th>ID</th>
+                              <th>Cut / Role</th>
+                              <th>Estimated Dimensions</th>
+                              <th>Confidence</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {stones.map(s => (
+                              <tr key={s.id}>
+                                <td>
+                                  <strong>{s.id}</strong>
+                                  <small>{s.label}</small>
+                                </td>
+                                <td>
+                                  {s.cut}
+                                  <small>{s.role}</small>
+                                </td>
+                                <td>
+                                  {s.dimensionsMm.length && s.dimensionsMm.width
+                                    ? `${s.dimensionsMm.length} × ${s.dimensionsMm.width} mm`
+                                    : `${Math.round(((s.box[3] - s.box[1]) * session.width) / 1000)} × ${Math.round(((s.box[2] - s.box[0]) * session.height) / 1000)} px`}
+                                </td>
+                                <td>
+                                  <span className={`confidence ${s.confidence < 0.65 ? 'low' : ''}`}>
+                                    {Math.round(s.confidence * 100)}%
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </section>
+                  </>
+                )}
+
+                {step === 'semimount' && (
+                  <>
+                    <SemimountStep
+                      session={session}
+                      job={job}
+                      busy={busy}
+                      running={running}
+                      relayConnected={relayConnected}
+                      relayMessage={relayCanRun ? 'Single Colab L4 MCP session active — jobs run automatically.' : relay.message}
+                      onGenerateFluxPrompt={generateFluxPrompt}
+                      onGenerateSemimount={generateSemimount}
+                      onUploadSemimount={uploadSemimount}
+                      onQueueOpenSourceSemimount={queueOpenSourceSemimount}
+                      onQueue3D={queue3D}
+                      onOpen3D={() => setStep('studio3d')}
+                    />
+
+                    <details className="reconstruction-details">
+                      <summary>Fallback: Manual polygon mask mode or ZIP import</summary>
+                      <section className="panel reconstruction">
+                        <div className="mask-review">
+                          <div className="mask-image">
+                            <svg
+                              viewBox="0 0 1000 1000"
+                              preserveAspectRatio="none"
+                              style={{ aspectRatio: `${session.width}/${session.height}` }}
+                              aria-label="Gemstone removal preview"
+                            >
+                              <defs>
+                                <mask id="stone-mask">
+                                  <rect width="1000" height="1000" fill="white" />
+                                  {stones
+                                    .filter(s => selected.includes(s.id))
+                                    .map(s => (
+                                      <polygon key={s.id} points={stonePolygon(s, inset).map(p => p.join(',')).join(' ')} fill="black" />
+                                    ))}
+                                </mask>
+                              </defs>
+                              <image href={session.imageUrl} width="1000" height="1000" preserveAspectRatio="none" mask="url(#stone-mask)" />
+                            </svg>
+                          </div>
+                          <div className="mask-options">
+                            <label className="field-label">
+                              Shrink masks <span>{Math.round(inset * 100)}%</span>
+                            </label>
+                            <input
+                              type="range"
+                              min="0"
+                              max=".35"
+                              step=".01"
+                              value={inset}
+                              disabled={running}
+                              onChange={e => setInset(+e.target.value)}
+                            />
+                            <label className="checkbox review-confirm">
+                              <input type="checkbox" checked={reviewed} disabled={running} onChange={e => setReviewed(e.target.checked)} />
+                              Confirm manual mask fallback
+                            </label>
+                            <div className="button-row">
+                              <button
+                                className="secondary"
+                                disabled={!reviewed || !!busy || running || (mode === 'single' && maskProblems.length > 0)}
+                                onClick={() => queue3D(false)}
+                              >
+                                Queue with manual mask
+                              </button>
+                              <input
+                                ref={resultInput}
+                                className="sr-only"
+                                type="file"
+                                accept=".zip,application/zip"
+                                onChange={e => importResult(e.target.files?.[0])}
+                              />
+                              {job?.status === 'queued' && (
+                                <button className="secondary" disabled={!!busy} onClick={() => resultInput.current?.click()}>
+                                  Import ZIP
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </section>
+                    </details>
+                  </>
+                )}
+
+                {step === 'studio3d' && has3D && job?.modelUrl && (
+                  <>
+                    <div className="button-row study-actions">
+                      <button className="primary" onClick={() => setStep('vendor')}>
+                        Approve Design &amp; Prepare Vendor CAD (.3dm / .step) →
+                      </button>
+                      <button className="secondary" onClick={() => setStep('semimount')}>
+                        ← Back to Semi-Mount
+                      </button>
+                    </div>
+                    <MetalViewer key={job.id} url={job.modelUrl} jobId={job.id} session={session} />
+                    <div className="mesh-stats">
+                      <strong>Hollow TRELLIS.2 Metal:</strong>
+                      <span>{Number(job.report?.faces ?? 0).toLocaleString()} triangles</span>
+                      <span>{String(job.report?.components ?? '?')} component(s)</span>
+                      <span>{job.report?.watertight ? 'Watertight' : 'Open boundaries'}</span>
+                      <span>{Number(job.report?.inferenceSeconds ?? 0).toFixed(1)} s on L4</span>
+                    </div>
+                  </>
+                )}
+
+                {step === 'vendor' && has3D && (
+                  <VendorHandoff
+                    session={session}
+                    job={job}
+                    ringSizeUs={ringSizeUs}
+                    targetMetal={targetMetal}
+                    onRingSizeChange={setRingSizeUs}
+                    onTargetMetalChange={setTargetMetal}
+                    onExportCad={exportVendorCad}
+                    exportingCad={exportingCad}
+                  />
+                )}
+              </>
+            )}
+          </section>
+        </div>
+      </main>
+      <footer>
+        Jewelry 3D &amp; Vendor CAD Studio
+        <span>Photo → Hollow Semi-Mount → 3D CAD Diamonds → .3dm / .step</span>
+      </footer>
+    </div>
+  );
+}

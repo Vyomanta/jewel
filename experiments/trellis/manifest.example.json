@@ -1,0 +1,28 @@
+{
+  "checkpoint_path": "/models/TRELLIS-image-large/snapshots/REPLACE_WITH_REVISION",
+  "checkpoint_revision": "",
+  "same_ring_reviewed": false,
+  "metal_masks_reviewed": false,
+  "view_provenance": "shared_proxy",
+  "inputs": {
+    "A": [
+      "../../data/ring/original.png"
+    ],
+    "B": [
+      "../../data/ring/metal-only.png"
+    ],
+    "C": [
+      "../../data/ring/metal-front.png",
+      "../../data/ring/metal-side.png",
+      "../../data/ring/metal-top.png",
+      "../../data/ring/metal-rear.png"
+    ]
+  },
+  "proxy_revision": "REPLACE_WITH_PROXY_HASH",
+  "view_labels": [
+    "front",
+    "side",
+    "top",
+    "rear"
+  ]
+}

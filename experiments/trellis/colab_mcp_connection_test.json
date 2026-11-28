@@ -1,0 +1,15 @@
+{
+  "verification_date": "2026-11-18",
+  "evidence": "Agent executed cell and read its output through the official Colab MCP Python client",
+  "browser_connection": true,
+  "notebook": "New Colab scratchpad opened by the official MCP browser connection",
+  "test_output": "Colab MCP connected: 2 + 2 = 4",
+  "python": "3.13.18",
+  "torch": "2.14.1+cpu",
+  "cuda_available": false,
+  "prior_trellis_environment_present": false,
+  "drive_cache_manifest_visible": false,
+  "drive_cache_note": "Drive is not mounted in this fresh runtime; false does not imply saved files were deleted",
+  "trellis_inference": "not_run",
+  "original_drive_notebook_modified": false
+}

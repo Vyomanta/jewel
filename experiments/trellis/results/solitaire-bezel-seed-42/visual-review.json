@@ -1,0 +1,16 @@
+{
+  "date": "2026-11-18",
+  "reviewer": "Codex agent",
+  "human_review": false,
+  "method": "Inspected three views of each unchanged exported mesh; inspected original, metal-only mask revision v3 and all shared-proxy views",
+  "A-single": "Recognizable band and open aperture; rough fused stone/mount. Two disconnected components require investigation.",
+  "B-single": "Recognizable band and open aperture; smoother but inaccurate peg-like mount. One watertight component is only a provisional CAD visual reference.",
+  "C-stochastic": "Main aperture largely filled with a plate; duplicated block-like mount and open mesh boundaries. Fails this trial's open-ring visual requirement.",
+  "C-multidiffusion": "Open main aperture; mounting fragmented into plates, with four disconnected components. Fails this trial's intact-mount visual requirement.",
+  "accepted_as_manufacturing_ready": false,
+  "physical_accuracy_measured": false,
+  "prong_preservation_tested": false,
+  "multi_stone_detection_tested": false,
+  "mode_winner_established": false,
+  "next_proof": "After review, measured solitaire CAD assembly with a separate round gemstone and controlled seat/mount; retain procedural metal fallback and repeat multi-image benchmarking with better inputs and multiple seeds"
+}

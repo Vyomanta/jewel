@@ -1,0 +1,253 @@
+{
+  "proxy_revision": "cf4e7fe36362dcec140c7774c6ad9a598b47ce5c217cf49472032e7ce0ab23ba",
+  "renderer": "llvmpipe (LLVM 20.1.2, 256 bits)",
+  "geometry_origin": "ring hole center",
+  "ring_hole_axis": "+Y",
+  "stone_axis": "+Z",
+  "proxy_units": "assumed_mm_not_photo_calibrated",
+  "inner_diameter_assumed_mm": 18,
+  "radial_band_thickness_assumed_mm": 2,
+  "band_width_assumed_mm": [
+    4,
+    7
+  ],
+  "bezel_outer_diameter_assumed_mm": 6.8,
+  "all_proxy_geometry_source": "inferred; manually constructed common proxy",
+  "proxy_warning": "Approximation; no hidden geometry observed or recovered. Intersecting components are not a validated CAD union.",
+  "stone_mask": {
+    "source": "agent manual ellipse annotation",
+    "bounds_pixels": [
+      200,
+      262,
+      294,
+      353
+    ],
+    "hidden_metal_recovery": false,
+    "inpainting": false
+  },
+  "cameras": {
+    "front": {
+      "view_matrix_normalized_proxy": [
+        [
+          1.0,
+          0.0,
+          -0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          -1.0,
+          0.0,
+          -3.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "projection_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -0.20202020202020202,
+          -1.02020202020202
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "side": {
+      "view_matrix_normalized_proxy": [
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.0,
+          0.0,
+          -3.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "projection_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -0.20202020202020202,
+          -1.02020202020202
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "top": {
+      "view_matrix_normalized_proxy": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          -3.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "projection_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -0.20202020202020202,
+          -1.02020202020202
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "rear": {
+      "view_matrix_normalized_proxy": [
+        [
+          -1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          -0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          -3.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "projection_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -0.20202020202020202,
+          -1.02020202020202
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    }
+  },
+  "center_proxy_mm": [
+    0.0,
+    0.0,
+    0.6500000000000004
+  ],
+  "orthographic_half_span_assumed_mm": 13.98,
+  "interpretation": "C changes geometry prior and view count; an improvement cannot be attributed to view count alone."
+}

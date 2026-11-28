@@ -1,0 +1,30 @@
+{
+  "name": "jewelry-vision-to-cad",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "dev": "npm run dev --workspace @jewel/web",
+    "colab": "node scripts/utilities/start-colab.mjs",
+    "build": "npm run build --workspace @jewel/web",
+    "typecheck": "tsc --noEmit && npm run typecheck --workspace @jewel/web",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0",
+    "vitest": "^4.0.0"
+  }
+}

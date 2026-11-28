@@ -1,0 +1,20 @@
+{
+  "verification_date": "2026-11-18",
+  "evidence": "Agent executed fresh diagnostic cells through the official live Colab MCP",
+  "gpu": "Tesla T4",
+  "nvidia_smi_exit_code": 0,
+  "gpu_memory_total_mib": 15360,
+  "gpu_memory_free_mib": 14913,
+  "vram_gib_reported_by_torch": 14.56,
+  "cuda_available": true,
+  "python": "3.13.16",
+  "torch": "2.14.1+cu130",
+  "torch_cuda_build": "13.0",
+  "compute_capability": [
+    7,
+    5
+  ],
+  "trellis_env_present": false,
+  "drive_mounted": false,
+  "trellis_inference": "not_run"
+}

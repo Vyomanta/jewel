@@ -1,0 +1,35 @@
+{
+  "checkpoint_path": "/content/jewel-checkpoint",
+  "checkpoint_revision": "25e0d31ffbebe4b5a97464dd851910efc3002d96",
+  "same_ring_reviewed": true,
+  "metal_masks_reviewed": true,
+  "view_provenance": "shared_proxy",
+  "proxy_revision": "cf4e7fe36362dcec140c7774c6ad9a598b47ce5c217cf49472032e7ce0ab23ba",
+  "view_labels": [
+    "front",
+    "side",
+    "top",
+    "rear"
+  ],
+  "inputs": {
+    "A": [
+      "../inputs/original.jpg"
+    ],
+    "B": [
+      "metal-only.png"
+    ],
+    "C": [
+      "metal-front.png",
+      "metal-side.png",
+      "metal-top.png",
+      "metal-rear.png"
+    ]
+  },
+  "input_review": {
+    "reviewer": "Codex agent visual inspection",
+    "human_review": false,
+    "mask_revision": "v3; removed visible stone-edge remnants; outer bezel retained",
+    "proxy_review": "All four renders inspected; approximate common proxy, all hidden geometry inferred, no measured dimensions",
+    "confidence": "qualitative experimental input; not calibrated ground truth"
+  }
+}

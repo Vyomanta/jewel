@@ -1,0 +1,144 @@
+import { GoogleGenAI } from '@google/genai';
+import sharp from 'sharp';
+import { z } from 'zod';
+import { requestVision } from '../vision-request';
+import { sanitizeFluxPrompt } from './flux-prompt';
+
+export const SemimountVerificationSchema = z.object({
+  diamondsRemoved: z.number().int().min(0).max(2),
+  metalColorMatch: z.number().int().min(0).max(2),
+  headAndProngFidelity: z.number().int().min(0).max(2),
+  shankAndHoleIntact: z.number().int().min(0).max(2),
+  backgroundClean: z.number().int().min(0).max(2),
+  defects: z.array(z.string().max(240)).max(8),
+  refinedFluxPrompt: z.string().max(1400).nullable(),
+});
+
+export type SemimountVerificationRaw = z.infer<typeof SemimountVerificationSchema>;
+
+export type SemimountVerificationResult = SemimountVerificationRaw & {
+  totalScore: number;
+  pass: boolean;
+  usage: {
+    model: string;
+    totalTokenCount: number | null;
+    durationMs: number;
+  };
+};
+
+export function evaluateSemimountScore(raw: SemimountVerificationRaw): { totalScore: number; pass: boolean } {
+  const totalScore =
+    raw.diamondsRemoved +
+    raw.metalColorMatch +
+    raw.headAndProngFidelity +
+    raw.shankAndHoleIntact +
+    raw.backgroundClean;
+  const pass = totalScore >= 8 && raw.diamondsRemoved === 2 && raw.headAndProngFidelity >= 1 && raw.metalColorMatch >= 1;
+  return { totalScore, pass };
+}
+
+function compatibleSchema(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(compatibleSchema);
+  if (value && typeof value === 'object') {
+    const data = { ...(value as Record<string, unknown>) };
+    delete data.$schema;
+    for (const key of ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'minItems', 'maxItems', 'minLength', 'maxLength']) {
+      delete data[key];
+    }
+    return Object.fromEntries(Object.entries(data).map(([k, v]) => [k, compatibleSchema(v)]));
+  }
+  return value;
+}
+
+/**
+ * Compare the original ring photograph (Image 1) against the FLUX.2-generated
+ * semi-mount (Image 2) and score 0..10. When score < 9, produces a surgical,
+ * positive refinedFluxPrompt fixing the exact observed defect(s) for retry.
+ */
+export async function verifySemimountImage(
+  originalBuffer: Buffer,
+  semimountBuffer: Buffer,
+  currentPrompt: string,
+): Promise<SemimountVerificationResult> {
+  if (!process.env.GEMINI_API_KEY) {
+    throw new Error('GEMINI_API_KEY is required for semi-mount visual verification.');
+  }
+  const primaryModel = process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash';
+  const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim() || '';
+  const hasFallbackModel = Boolean(fallbackModel && fallbackModel !== primaryModel);
+
+  const [origJpeg, semiJpeg] = await Promise.all([
+    sharp(originalBuffer, { limitInputPixels: 25_000_000 })
+      .resize(768, 768, { fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 88 })
+      .toBuffer(),
+    sharp(semimountBuffer, { limitInputPixels: 25_000_000 })
+      .resize(768, 768, { fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 88 })
+      .toBuffer(),
+  ]);
+
+  const instruction = [
+    'You are a strict jewelry CAD quality auditor comparing Image 1 (original ring photograph) against Image 2 (FLUX.2 generated metal-only semi-mount).',
+    'Score each of the 5 criteria strictly as 0 (failed), 1 (minor flaw), or 2 (clean/accurate):',
+    '1. diamondsRemoved (0..2): 2 = 100% of diamonds and colored gemstones cleanly removed; 1 = minor leftover gem glint; 0 = stones still visible.',
+    '2. metalColorMatch (0..2): 2 = exact metal alloy color(s) and two-tone zones match Image 1; 1 = slight tint bleed; 0 = wrong metal color (e.g. gold turned silver).',
+    '3. headAndProngFidelity (0..2): 2 = exact center head shape, setting type (prongs vs half-bezel walls vs full bezel), and halo shape match Image 1; 1 = minor prong/seat warp; 0 = head/halo erased or wrong shape.',
+    '4. shankAndHoleIntact (0..2): 2 = shank profile, split-shank/shoulders, drilled empty seats, and open inner finger hole match Image 1; 1 = minor seat imperfection; 0 = shank broken or finger hole filled.',
+    '5. backgroundClean (0..2): 2 = pure solid white studio background; 1 = faint grey shadow; 0 = original cluttered background still present.',
+    'List any concrete defects in `defects`.',
+    'If total score < 9, write a surgical, positive natural-language `refinedFluxPrompt` (85–150 words, zero negative words like "no/not/never", never "unfinished casting") that fixes the exact defect(s) observed while preserving everything that already worked. If total score >= 9, set `refinedFluxPrompt` to null.',
+    `Previous FLUX.2 prompt used:\n${currentPrompt}`,
+  ].join('\n');
+
+  const ai = new GoogleGenAI({
+    apiKey: process.env.GEMINI_API_KEY,
+    httpOptions: { timeout: 60_000, retryOptions: { attempts: 1 } },
+  });
+
+  const started = Date.now();
+  let usedModel = primaryModel;
+  const response = await requestVision(
+    attempt => {
+      usedModel = attempt > 0 && hasFallbackModel ? fallbackModel : primaryModel;
+      return ai.models.generateContent({
+        model: usedModel,
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: instruction },
+              { inlineData: { mimeType: 'image/jpeg', data: origJpeg.toString('base64') } },
+              { inlineData: { mimeType: 'image/jpeg', data: semiJpeg.toString('base64') } },
+            ],
+          },
+        ],
+        config: {
+          responseMimeType: 'application/json',
+          responseJsonSchema: compatibleSchema(z.toJSONSchema(SemimountVerificationSchema)),
+          temperature: 0.1,
+          maxOutputTokens: 1536,
+        },
+      });
+    },
+    undefined,
+    { hasFallbackModel },
+  );
+
+  if (!response.text) {
+    throw new Error('Vision verifier returned an empty response.');
+  }
+  const parsed = SemimountVerificationSchema.parse(JSON.parse(response.text));
+  const { totalScore, pass } = evaluateSemimountScore(parsed);
+  return {
+    ...parsed,
+    refinedFluxPrompt: parsed.refinedFluxPrompt ? sanitizeFluxPrompt(parsed.refinedFluxPrompt) : null,
+    totalScore,
+    pass,
+    usage: {
+      model: usedModel,
+      totalTokenCount: response.usageMetadata?.totalTokenCount ?? null,
+      durationMs: Date.now() - started,
+    },
+  };
+}

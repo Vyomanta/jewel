@@ -1,0 +1,16 @@
+{
+  "evidence_source": "User-pasted Colab output; not independently executed by agent",
+  "python": "3.10.22",
+  "torch": "2.4.0+cu118",
+  "torchvision": "0.19.0+cu118",
+  "xformers": "0.0.27.post2+cu118",
+  "torch_cuda_build": "11.8",
+  "cuda_available": true,
+  "gpu": "Tesla T4",
+  "vram_gib": 14.56,
+  "fp16_attention_smoke_test": "passed",
+  "trellis_inference": "not_run",
+  "warnings": [
+    "xFormers torch.library.impl_abstract deprecation FutureWarnings"
+  ]
+}

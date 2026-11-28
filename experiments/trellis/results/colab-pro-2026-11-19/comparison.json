@@ -1,0 +1,81 @@
+{
+  "date": "2026-11-19",
+  "evidence": "actual official Colab MCP notebook execution, authenticated local job completion and GLB checksums",
+  "cases": [
+    {
+      "name": "solitaire-photo",
+      "jobId": "bccaed11-3607-451e-b011-740fe261aab5",
+      "sessionId": "53ef0b27-98d4-482b-8780-156d79fb686f",
+      "mode": "single",
+      "gpu": "Tesla T4",
+      "analysisRevision": "06bc331a6d685bc3e63dd048639157c50d07b0fc17c98666b9204cfb3d3bc632",
+      "proxyRevision": "0cb321e1372d833610ce00d310882251a0d1dcd478709a2f38be3d7043901e89",
+      "referencePngSha256": "27e2cb8b65509aae4d8d0a412465caf17fd11efab879f693dc00c9588adb2991",
+      "modelSha256": "646de31863b9945fbebf25c702979ae2cea329b2a15c3b9b96ff4ed6d7c1fac4",
+      "inputPngs": {},
+      "loadSeconds": 75.80209093300004,
+      "inferenceSeconds": 15.761539472000095,
+      "claimToCompletionSeconds": 217.036,
+      "faces": 349244,
+      "components": 2,
+      "watertight": true,
+      "physicalScaleKnown": false
+    },
+    {
+      "name": "multi-stone-photo",
+      "jobId": "41cf1081-7b4e-4f39-873c-66aba1ad9ca2",
+      "sessionId": "052461f0-2c2a-4c05-a140-077b4953789b",
+      "mode": "single",
+      "gpu": "Tesla T4",
+      "analysisRevision": "504b18beb1585bb0124feb02019d4d794c627be65921175002eb401fb38fedf2",
+      "proxyRevision": "403afce66fa58f9605fff9c1c267e544a5a75d36547c7393aefea05c18d57c30",
+      "referencePngSha256": "d6d4ad36d975a35f29b6fd37f0c71b53918615aabfda7607b31df55ed0045177",
+      "modelSha256": "1c92d59832506385d556cec28fe2b70cd75778a859867265f410e287b927fb56",
+      "inputPngs": {},
+      "loadSeconds": 54.282172059000004,
+      "inferenceSeconds": 15.402392272999805,
+      "claimToCompletionSeconds": 152.503,
+      "faces": 384396,
+      "components": 1,
+      "watertight": true,
+      "physicalScaleKnown": false
+    },
+    {
+      "name": "multi-stone-four-views",
+      "jobId": "77eeadb1-eb65-4666-ac8f-a2feca50e451",
+      "sessionId": "052461f0-2c2a-4c05-a140-077b4953789b",
+      "mode": "multidiffusion",
+      "gpu": "Tesla T4",
+      "analysisRevision": "504b18beb1585bb0124feb02019d4d794c627be65921175002eb401fb38fedf2",
+      "proxyRevision": "403afce66fa58f9605fff9c1c267e544a5a75d36547c7393aefea05c18d57c30",
+      "referencePngSha256": "d6d4ad36d975a35f29b6fd37f0c71b53918615aabfda7607b31df55ed0045177",
+      "modelSha256": "600fea64ddd650171265e1a40e91046b6322c3b21b36d51ec1f7d1e0abebc0ae",
+      "inputPngs": {
+        "front": "3f86f52697a9a5e4ede6c1a076d23509e3413e21f9178a1304dbc5dc0abe8f15",
+        "side": "e6c2a59f669b1d56ead27dd8572a1297b5da36e166ef0ed219f825a935632c4d",
+        "top": "2954dab24eeab6e341ac72b86304833f9179e92b60ba9488dfc9c7b4f248f9d1",
+        "rear": "8e8acf6d512cc48e80a5103026fd4ec82911e29f92b4ffcd013e120c140c2524"
+      },
+      "loadSeconds": 57.08901615700006,
+      "inferenceSeconds": 33.85159072599981,
+      "claimToCompletionSeconds": 150.699,
+      "faces": 174988,
+      "components": 8,
+      "watertight": true,
+      "physicalScaleKnown": false
+    }
+  ],
+  "fullMethodProven": false,
+  "observations": {
+    "solitaire-photo": "Open aperture; inaccurate mounting and a detached component. Separate manually placed gemstone exported.",
+    "multi-stone-photo": "One connected metal component and open aperture; distorted mounting. All four detected IDs exported as separate manually placed gemstones, including manually included inner accent.",
+    "multi-stone-four-views": "Open aperture, displaced mounting frames and detached small pieces; eight components. Fails intact-setting requirement."
+  },
+  "limits": [
+    "One seed per case; no general mode winner",
+    "All spatial assembly adjustments are approximate agent manual corrections",
+    "No calibrated physical size, collision or mechanical acceptance test",
+    "New study removal contours manually corrected; unsupported inner accent omitted by proxy",
+    "No training, fabricated modules or alternate mesh substituted"
+  ]
+}
