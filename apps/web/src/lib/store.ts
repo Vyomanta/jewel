@@ -15,7 +15,19 @@ function isBlobUnavailable(err:unknown):boolean{
   const msg=err instanceof Error?err.message:String(err??'');
   return /suspended|quota|store.*not.*active|blob.*disabled/i.test(msg);
 }
-export const useBlobStorage=()=>Boolean(!blobSuspended&&process.env.BLOB_READ_WRITE_TOKEN?.trim());
+function supabaseConfig(){
+  const url=process.env.SUPABASE_URL?.trim().replace(/\/+$/,'');
+  const key=(process.env.SUPABASE_SERVICE_ROLE_KEY??process.env.SUPABASE_SECRET_KEY)?.trim();
+  const bucket=process.env.SUPABASE_STORAGE_BUCKET?.trim()||'jewel-artifacts';
+  return url&&key?{url,key,bucket}:null;
+}
+function encodeKey(key:string):string{
+  return key.split('/').map(encodeURIComponent).join('/');
+}
+export const useSupabaseStorage=()=>Boolean(supabaseConfig());
+export const useVercelBlob=()=>Boolean(!blobSuspended&&process.env.BLOB_READ_WRITE_TOKEN?.trim());
+// Kept as `useBlobStorage` so all callers (e.g. chunked Colab uploads) treat any remote object store identically.
+export const useBlobStorage=()=>useSupabaseStorage()||useVercelBlob();
 export const hash=(data:Buffer|string)=>createHash('sha256').update(data).digest('hex');
 export function sessionDir(id:string){SessionId.parse(id);return path.join(root,'sessions',id);}
 export function jobPath(id:string){SessionId.parse(id);return path.join(root,'jobs',`${id}.json`);}
@@ -43,7 +55,23 @@ function normKey(relKey:string):string{
 
 export async function writeStoreFile(relKey:string,data:Buffer|Uint8Array|string,contentType?:string):Promise<void>{
   const key=normKey(relKey);
-  if(useBlobStorage()){
+  const sb=supabaseConfig();
+  if(sb){
+    const body=typeof data==='string'?data:new Uint8Array(data);
+    const res=await fetch(`${sb.url}/storage/v1/object/${encodeURIComponent(sb.bucket)}/${encodeKey(key)}`,{
+      method:'POST',
+      headers:{
+        Authorization:`Bearer ${sb.key}`,
+        apikey:sb.key,
+        'Content-Type':contentType??guessContentType(key),
+        'x-upsert':'true',
+      },
+      body,
+    });
+    if(!res.ok)throw new Error(`Supabase Storage write failed (${res.status}): ${(await res.text()).slice(0,240)}`);
+    return;
+  }
+  if(useVercelBlob()){
     try{
       const body=typeof data==='string'?data:Buffer.from(data);
       const res=await put(key,body,{
@@ -67,7 +95,17 @@ export async function writeStoreFile(relKey:string,data:Buffer|Uint8Array|string
 
 export async function readStoreFile(relKey:string):Promise<Buffer>{
   const key=normKey(relKey);
-  if(useBlobStorage()){
+  const sb=supabaseConfig();
+  if(sb){
+    const res=await fetch(`${sb.url}/storage/v1/object/${encodeURIComponent(sb.bucket)}/${encodeKey(key)}?cb=${Date.now()}`,{
+      headers:{Authorization:`Bearer ${sb.key}`,apikey:sb.key},
+      cache:'no-store',
+    });
+    if(res.status===404||res.status===400)throw Object.assign(new Error(`Artifact not found: ${key}`),{code:'ENOENT'});
+    if(!res.ok)throw Object.assign(new Error(`Supabase Storage read failed (${res.status}): ${key}`),{code:'ENOENT'});
+    return Buffer.from(await res.arrayBuffer());
+  }
+  if(useVercelBlob()){
     try{
       if(cachedBlobOrigin){
         const direct=await fetch(`${cachedBlobOrigin}/${key}?cb=${Date.now()}`,{cache:'no-store'});
@@ -92,7 +130,16 @@ export async function readStoreFile(relKey:string):Promise<Buffer>{
 
 export async function hasStoreFile(relKey:string):Promise<boolean>{
   const key=normKey(relKey);
-  if(useBlobStorage()){
+  const sb=supabaseConfig();
+  if(sb){
+    const res=await fetch(`${sb.url}/storage/v1/object/${encodeURIComponent(sb.bucket)}/${encodeKey(key)}?cb=${Date.now()}`,{
+      method:'GET',
+      headers:{Authorization:`Bearer ${sb.key}`,apikey:sb.key,Range:'bytes=0-0'},
+      cache:'no-store',
+    });
+    return res.ok||res.status===206;
+  }
+  if(useVercelBlob()){
     try{
       if(cachedBlobOrigin){
         const head=await fetch(`${cachedBlobOrigin}/${key}?cb=${Date.now()}`,{method:'HEAD',cache:'no-store'});
@@ -111,8 +158,19 @@ export async function hasStoreFile(relKey:string):Promise<boolean>{
 }
 
 export async function listStoreFiles(prefix:string):Promise<string[]>{
-  const key=normKey(prefix);
-  if(useBlobStorage()){
+  const key=normKey(prefix).replace(/\/+$/,'');
+  const sb=supabaseConfig();
+  if(sb){
+    const res=await fetch(`${sb.url}/storage/v1/object/list/${encodeURIComponent(sb.bucket)}`,{
+      method:'POST',
+      headers:{Authorization:`Bearer ${sb.key}`,apikey:sb.key,'Content-Type':'application/json'},
+      body:JSON.stringify({prefix:key,limit:200,offset:0,sortBy:{column:'name',order:'asc'}}),
+    });
+    if(!res.ok)return [];
+    const items=(await res.json()) as Array<{name:string;id:string|null}>;
+    return items.filter(i=>Boolean(i.id)&&i.name&&!i.name.startsWith('.')).map(i=>normKey(key?`${key}/${i.name}`:i.name));
+  }
+  if(useVercelBlob()){
     try{
       const out:string[]=[];
       let cursor:string|undefined;
@@ -139,7 +197,16 @@ export async function listStoreFiles(prefix:string):Promise<string[]>{
 
 export async function deleteStoreFile(relKey:string):Promise<void>{
   const key=normKey(relKey);
-  if(useBlobStorage()){
+  const sb=supabaseConfig();
+  if(sb){
+    await fetch(`${sb.url}/storage/v1/object/${encodeURIComponent(sb.bucket)}`,{
+      method:'DELETE',
+      headers:{Authorization:`Bearer ${sb.key}`,apikey:sb.key,'Content-Type':'application/json'},
+      body:JSON.stringify({prefixes:[key]}),
+    }).catch(()=>{});
+    return;
+  }
+  if(useVercelBlob()){
     try{
       const {blobs}=await list({prefix:key,limit:10});
       const exact=blobs.find(b=>b.pathname===key);

@@ -376,3 +376,9 @@ their provenance or claim that their outputs meet production requirements.
   - Cached public Blob origin URL in `store.ts` so `readStoreFile()` and `hasStoreFile()` fetch directly (Simple Op) instead of calling `list()` (Advanced Op), and added automatic `/tmp` disk fallback when Vercel Blob reports `suspended` or `quota` errors so uploads never hard-crash.
   - Throttled `relay-status.json` writes in `/api/colab` to state transitions or ≥ 30s intervals, widened `/api/colab/status` freshness window to `95s`, and raised default Colab idle poll interval to `8s` (`POLL_SECONDS = 8`).
 - **Verification:** `npm run check` passed (`tsc --noEmit` 0 errors, `23/23` test files, `87/87` tests); pushed to `origin/main` to trigger Vercel deploy.
+
+
+## 2026-12-01 12:40 IST — Zero-Dependency Supabase Storage Backend in `store.ts`
+
+- Added priority-1 **Supabase Storage** REST backend to `apps/web/src/lib/store.ts` (activates automatically when `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`/`SUPABASE_SECRET_KEY` are configured; defaults to bucket `jewel-artifacts`), avoiding Vercel Blob Hobby's 2,000/month Advanced Operations cap with zero extra npm dependencies. Preserved Vercel Blob and local disk fallbacks.
+- Added unit test `apps/web/src/lib/store.test.ts` verifying write (upsert), read, exists, list, and delete REST calls, and documented env vars in `.env.example`.
