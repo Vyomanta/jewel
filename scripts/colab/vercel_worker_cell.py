@@ -131,7 +131,7 @@ try:
             work.mkdir(parents=True, exist_ok=True)
             (work / "original.png").write_bytes(base64.b64decode(job["original"]))
             job_meta = {k: v for k, v in job.items() if k not in ("original", "views")}
-            (work / "job.json").write_text(json.dumps(job_meta, indent=2), encoding="utf-8")
+            (work / "request.json").write_text(json.dumps(job_meta, indent=2), encoding="utf-8")
 
             env = os.environ.copy()
             env["PYTHONPATH"] = "/content/TRELLIS.2:/content/jewel-trellis2-tools"
@@ -152,7 +152,8 @@ try:
                 continue
 
             result = json.loads((work / "result.json").read_text(encoding="utf-8"))
-            glb_bytes = (work / "model.glb").read_bytes()
+            glb_file = (work / "metal.glb") if (work / "metal.glb").exists() else (work / "model.glb")
+            glb_bytes = glb_file.read_bytes()
             sha = hashlib.sha256(glb_bytes).hexdigest()
 
             chunk_size = 180_000
