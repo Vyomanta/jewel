@@ -59,6 +59,7 @@ export async function verifySemimountImage(
   originalBuffer: Buffer,
   semimountBuffer: Buffer,
   currentPrompt: string,
+  category: string = 'ring',
 ): Promise<SemimountVerificationResult> {
   if (!process.env.GEMINI_API_KEY) {
     throw new Error('GEMINI_API_KEY is required for semi-mount visual verification.');
@@ -78,13 +79,18 @@ export async function verifySemimountImage(
       .toBuffer(),
   ]);
 
+  const isNonRing = category !== 'ring';
+  const criterion4 = isNonRing
+    ? `4. shankAndHoleIntact (0..2): 2 = exact ${category} body/bail/outline silhouette, drilled empty seats, and clean removal of any loose chain/cord match Image 1; 1 = minor seat imperfection or small chain stub; 0 = silhouette distorted (e.g. cushion turned round) or bail/body broken.`
+    : '4. shankAndHoleIntact (0..2): 2 = shank profile, split-shank/shoulders, drilled empty seats, and open inner finger hole match Image 1; 1 = minor seat imperfection; 0 = shank broken or finger hole filled.';
+
   const instruction = [
-    'You are a strict jewelry CAD quality auditor comparing Image 1 (original ring photograph) against Image 2 (FLUX.2 generated metal-only semi-mount).',
+    `You are a strict jewelry CAD quality auditor comparing Image 1 (original ${category} photograph) against Image 2 (FLUX.2 generated metal-only semi-mount).`,
     'Score each of the 5 criteria strictly as 0 (failed), 1 (minor flaw), or 2 (clean/accurate):',
     '1. diamondsRemoved (0..2): 2 = 100% of diamonds and colored gemstones cleanly removed; 1 = minor leftover gem glint; 0 = stones still visible.',
     '2. metalColorMatch (0..2): 2 = exact metal alloy color(s) and two-tone zones match Image 1; 1 = slight tint bleed; 0 = wrong metal color (e.g. gold turned silver).',
-    '3. headAndProngFidelity (0..2): 2 = exact center head shape, setting type (prongs vs half-bezel walls vs full bezel), and halo shape match Image 1; 1 = minor prong/seat warp; 0 = head/halo erased or wrong shape.',
-    '4. shankAndHoleIntact (0..2): 2 = shank profile, split-shank/shoulders, drilled empty seats, and open inner finger hole match Image 1; 1 = minor seat imperfection; 0 = shank broken or finger hole filled.',
+    '3. headAndProngFidelity (0..2): 2 = exact center head shape, setting type (prongs vs half-bezel walls vs full bezel), and exact halo outline (cushion vs round vs oval vs rectangular) match Image 1; 1 = minor prong/seat warp; 0 = head/halo erased or wrong shape.',
+    criterion4,
     '5. backgroundClean (0..2): 2 = pure solid white studio background; 1 = faint grey shadow; 0 = original cluttered background still present.',
     'List any concrete defects in `defects`.',
     'If total score < 9, write a surgical, positive natural-language `refinedFluxPrompt` (85–150 words, zero negative words like "no/not/never", never "unfinished casting") that fixes the exact defect(s) observed while preserving everything that already worked. If total score >= 9, set `refinedFluxPrompt` to null.',

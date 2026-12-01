@@ -151,10 +151,33 @@ export function buildVisionToFluxInstruction(analysis?: Analysis, userHint?: str
     detectedNotes.push(`User refinement note: ${userHint.trim()}`);
   }
 
+  const itemCategory = analysis?.category && analysis.category !== 'other' ? analysis.category : 'ring';
+  const isPendantOrNecklace = itemCategory === 'pendant' || itemCategory === 'necklace';
+  const isEarring = itemCategory === 'earring';
+  const categoryGuidance = isPendantOrNecklace
+    ? [
+        'CATEGORY RULE (PENDANT / NECKLACE — CRITICAL):',
+        '- This is a PENDANT / NECKLACE, NOT a ring. Keep the exact pendant silhouette (e.g., cushion/rounded-square/oval/teardrop halo — do NOT turn a cushion halo into a circle!) and keep the top bail loop upright.',
+        '- Cleanly remove any thin hanging neck chain or cord so ONLY the empty metal pendant + top bail remains isolated on pure solid white studio background.',
+        '- Remove the center stone and all halo/bail melee stones, leaving a completely hollow front center basket (white background visible straight through) and precise empty drilled circular seats around the front halo rim and up the front of the bail.',
+      ]
+    : isEarring
+      ? [
+          'CATEGORY RULE (EARRING — CRITICAL):',
+          '- This is an EARRING, NOT a ring. Preserve the exact earring silhouette (stud/halo/drop/hoop) and exact metal post/hook/clasp.',
+          '- Remove all gemstones leaving completely hollow front baskets (white background visible straight through) and precise empty drilled seats on pure solid white studio background.',
+        ]
+      : [
+          'CATEGORY RULE (RING):',
+          '- Preserve the exact closed ring shank, open inner finger hole, metal thickness, inner hallmarks (if visible), and exact head/halo silhouette.',
+        ];
+
   return [
-    'You are an expert jewelry CAD retoucher writing a precision image-editing prompt for the FLUX.2 image-editing model.',
-    'The FLUX.2 model will receive TWO inputs: (1) this exact uploaded ring photograph, and (2) the `fluxEditPrompt` you write.',
-    'The goal of FLUX.2 is to produce a NEAT, PHOTOREALISTIC METAL-ONLY SEMI-MOUNT photograph of this exact ring with ALL diamonds and colored gemstones cleanly removed, leaving every metal part (exact alloy color, two-tone contrast, halo rim, milgrain, prongs, bezel bars, gallery, split shank, and empty recessed pavé seats) 100% intact.',
+    `You are an expert jewelry CAD retoucher writing a precision image-editing prompt for the FLUX.2 image-editing model for this ${itemCategory}.`,
+    `The FLUX.2 model will receive TWO inputs: (1) this exact uploaded ${itemCategory} photograph, and (2) the \`fluxEditPrompt\` you write.`,
+    `The goal of FLUX.2 is to produce a NEAT, PHOTOREALISTIC METAL-ONLY SEMI-MOUNT photograph of this exact ${itemCategory} with ALL diamonds and colored gemstones cleanly removed, leaving every metal part (exact alloy color, two-tone contrast, exact halo/cushion/oval silhouette, milgrain, prongs, bezel bars, gallery, bail/shank, and empty recessed pavé seats) 100% intact.`,
+    '',
+    ...categoryGuidance,
     '',
     'Carefully inspect the uploaded photograph FIRST (trust your eyes over any prior hints) and fill every JSON field accurately:',
     '1. METAL COLOR & PER-ZONE ACCURACY (CRITICAL): Explicitly identify the exact visible metal color of EVERY zone: outer shank (`primaryMetalColor`), inner band (`innerBandMetalColor`), and any contrasting halo/head/prongs (`secondaryMetalColor`). For two-tone rings (e.g., white gold shank + rose gold halo), explicitly state BOTH the white gold inner/outer shank AND the rose gold halo/prongs in `fluxEditPrompt` so metal colors never bleed across zones. For solid rose gold or yellow gold rings, repeat that exact gold color explicitly so FLUX.2 preserves the warm gold tone.',

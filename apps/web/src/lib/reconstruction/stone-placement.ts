@@ -930,6 +930,12 @@ export function placeStonesOnRingMesh(
     return guessGemColor(s, analysis.summary);
   };
 
+  // Category-aware Gate 3 dispatch: Pendants, Necklaces & Earrings use frontal-plane (+Z) hollow-seat detection
+  // instead of ring-band hoop/crown geometry (prevents sideways crown seating & upside-down bail flips!).
+  if (analysis.category === 'pendant' || analysis.category === 'necklace' || analysis.category === 'earring') {
+    return placeStonesOnFrontalJewelryMesh(meshes, frame, analysis, stones, colorFor, raycaster, emptyDecision);
+  }
+
   // Reference scale & exact 3D hollow basket measurements from the actual mesh
   const geom = measureRingAndBasket(meshes, R);
   const basketHeight = Math.max(geom.prongTopY - geom.basketBaseY, R * 0.16);
@@ -1417,6 +1423,279 @@ export function placeStonesOnRingMesh(
   // Gate 3: Auto-resolve minor melee overlaps before final quality report
   resolveMeleeOverlaps(placed);
   const quality = checkAssemblyQuality(placed, symmetryDecision, detectedCavityCount);
+  return { placed, quality };
+}
+
+/**
+ * Category-aware Gate 3 Frontal-Plane Seating Adapter for Pendants, Necklaces & Earrings:
+ * Scans the flat frontal face (XY plane along ±Z) to isolate the enclosed front center opening,
+ * seats the center gemstone facing straight forward (+Z), snaps halo diamonds into real 3D
+ * front-facing drilled halo pockets, and places bail/drop pavé along the vertical bail axis.
+ */
+function placeStonesOnFrontalJewelryMesh(
+  meshes: THREE.Object3D[],
+  frame: CanonicalRingFrame,
+  analysis: Analysis,
+  stones: Stone[],
+  colorFor: (s: Stone) => string,
+  raycaster: THREE.Raycaster,
+  emptyDecision: SymmetryDecision,
+): { placed: PlacedStone3D[]; quality: AssemblyQualityReport } {
+  const placed: PlacedStone3D[] = [];
+  const bbox = new THREE.Box3();
+  for (const m of meshes) bbox.expandByObject(m);
+  const size = bbox.getSize(new THREE.Vector3());
+  const mid = bbox.getCenter(new THREE.Vector3());
+  const maxExt = Math.max(size.x, size.y, size.z, frame.maxExtent, 1e-3);
+
+  // Determine which side (+Z vs -Z) is the front face (pick +Z default; measure frontal hit Z variance)
+  const grid = 35;
+  const spanX = Math.max(size.x * 0.52, maxExt * 0.25);
+  const spanY = Math.max(size.y * 0.52, maxExt * 0.25);
+  const stepX = (spanX * 2) / (grid - 1);
+  const stepY = (spanY * 2) / (grid - 1);
+  const ox = mid.x - spanX;
+  const oy = mid.y - spanY;
+
+  const scanFace = (frontSign: 1 | -1) => {
+    const isMetal = new Uint8Array(grid * grid);
+    const hitZs = new Float32Array(grid * grid).fill(NaN);
+    const dir = new THREE.Vector3(0, 0, -frontSign);
+    const startZ = mid.z + frontSign * (size.z * 0.65 + maxExt * 0.4);
+    for (let iy = 0; iy < grid; iy++) {
+      const y = oy + iy * stepY;
+      for (let ix = 0; ix < grid; ix++) {
+        const x = ox + ix * stepX;
+        raycaster.set(new THREE.Vector3(x, y, startZ), dir);
+        const hits = raycaster.intersectObjects(meshes, true);
+        if (hits.length > 0) {
+          const idx = iy * grid + ix;
+          isMetal[idx] = 1;
+          hitZs[idx] = hits[0]!.point.z;
+        }
+      }
+    }
+    // Count frontal relief variance (front face with prongs & drilled holes has higher relief than flat back)
+    const zs: number[] = [];
+    for (let i = 0; i < hitZs.length; i++) if (isMetal[i] && Number.isFinite(hitZs[i])) zs.push(hitZs[i]!);
+    const meanZ = zs.length ? zs.reduce((a, b) => a + b, 0) / zs.length : mid.z;
+    const relief = zs.length ? zs.reduce((s, z) => s + Math.abs(z - meanZ), 0) / zs.length : 0;
+    return { isMetal, hitZs, meanZ, relief };
+  };
+
+  const posFace = scanFace(1);
+  const negFace = scanFace(-1);
+  const frontSign: 1 | -1 = posFace.relief >= negFace.relief ? 1 : -1;
+  const { isMetal, hitZs, meanZ } = frontSign === 1 ? posFace : negFace;
+
+  // Flood-fill exterior from grid border to find enclosed front hollow center opening
+  const exterior = new Uint8Array(grid * grid);
+  const q: number[] = [];
+  for (let i = 0; i < grid; i++) {
+    for (const [ix, iy] of [[i, 0], [i, grid - 1], [0, i], [grid - 1, i]] as const) {
+      const idx = iy * grid + ix;
+      if (!isMetal[idx] && !exterior[idx]) {
+        exterior[idx] = 1;
+        q.push(idx);
+      }
+    }
+  }
+  while (q.length > 0) {
+    const cur = q.pop()!;
+    const ciy = Math.floor(cur / grid), cix = cur % grid;
+    for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]] as const) {
+      const nx = cix + dx, ny = ciy + dy;
+      if (nx < 0 || nx >= grid || ny < 0 || ny >= grid) continue;
+      const nIdx = ny * grid + nx;
+      if (!isMetal[nIdx] && !exterior[nIdx]) {
+        exterior[nIdx] = 1;
+        q.push(nIdx);
+      }
+    }
+  }
+
+  const seen = new Uint8Array(grid * grid);
+  let bestHole: number[] = [];
+  for (let idx = 0; idx < grid * grid; idx++) {
+    if (isMetal[idx] || exterior[idx] || seen[idx]) continue;
+    const comp: number[] = [];
+    const cq = [idx];
+    seen[idx] = 1;
+    while (cq.length > 0) {
+      const cur = cq.pop()!;
+      comp.push(cur);
+      const ciy = Math.floor(cur / grid), cix = cur % grid;
+      for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]] as const) {
+        const nx = cix + dx, ny = ciy + dy;
+        if (nx < 0 || nx >= grid || ny < 0 || ny >= grid) continue;
+        const nIdx = ny * grid + nx;
+        if (!isMetal[nIdx] && !exterior[nIdx] && !seen[nIdx]) {
+          seen[nIdx] = 1;
+          cq.push(nIdx);
+        }
+      }
+    }
+    if (comp.length > bestHole.length) bestHole = comp;
+  }
+
+  let cx = mid.x, cy = mid.y, frontZ = meanZ;
+  let innerRx = size.x * 0.24, innerRy = size.y * 0.22;
+  if (bestHole.length >= 4) {
+    let minHx = Infinity, maxHx = -Infinity, minHy = Infinity, maxHy = -Infinity;
+    let sumX = 0, sumY = 0;
+    const rimZs: number[] = [];
+    for (const idx of bestHole) {
+      const iy = Math.floor(idx / grid), ix = idx % grid;
+      const x = ox + ix * stepX, y = oy + iy * stepY;
+      sumX += x; sumY += y;
+      if (x < minHx) minHx = x;
+      if (x > maxHx) maxHx = x;
+      if (y < minHy) minHy = y;
+      if (y > maxHy) maxHy = y;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = ix + dx, ny = iy + dy;
+          if (nx < 0 || nx >= grid || ny < 0 || ny >= grid) continue;
+          const nIdx = ny * grid + nx;
+          if (isMetal[nIdx] && Number.isFinite(hitZs[nIdx])) rimZs.push(hitZs[nIdx]!);
+        }
+      }
+    }
+    cx = (sumX / bestHole.length) * 0.6 + ((minHx + maxHx) / 2) * 0.4;
+    cy = (sumY / bestHole.length) * 0.6 + ((minHy + maxHy) / 2) * 0.4;
+    innerRx = Math.max(size.x * 0.14, (maxHx - minHx + stepX) / 2);
+    innerRy = Math.max(size.y * 0.14, (maxHy - minHy + stepY) / 2);
+    if (rimZs.length > 0) {
+      rimZs.sort((a, b) => a - b);
+      frontZ = rimZs[Math.floor(rimZs.length * (frontSign === 1 ? 0.75 : 0.25))]!;
+    }
+  }
+
+  const centerStone = stones.find(s => s.role === 'center') ?? stones[0]!;
+  const isRound = centerStone.cut === 'round' || centerStone.cut === 'unknown';
+  const cw = isRound ? Math.max(innerRx, innerRy) * 2.22 : innerRx * 2.24;
+  const cl = isRound ? cw : innerRy * 2.24;
+  const cd = Math.min(cw, cl) * 0.60;
+  const fNorm: [number, number, number] = [0, 0, frontSign];
+
+  placed.push({
+    id: centerStone.id,
+    role: 'center',
+    cut: centerStone.cut === 'unknown' ? 'round' : centerStone.cut,
+    position: [cx, cy, frontZ + frontSign * cd * 0.04],
+    normal: fNorm,
+    width: cw,
+    length: cl,
+    depth: cd,
+    surfaceSnapped: true,
+    color: colorFor(centerStone),
+    placementBasis: 'observed',
+  });
+
+  // Detect real front-facing drilled halo pockets around the center opening (XY ring band)
+  const haloStones = stones.filter(s => s.id !== centerStone.id && (s.role === 'halo' || s.role === 'accent'));
+  const haloZone = (analysis.stoneZones ?? []).find(z => z.zoneType === 'halo' || z.zoneType === 'cluster');
+  const targetHaloCount = Math.min(32, Math.max(haloStones.length, haloZone?.estimatedCount ?? 0));
+  const frontCavities: Array<{ x: number; y: number; z: number }> = [];
+  if (targetHaloCount > 0) {
+    const rMin = Math.min(innerRx, innerRy) * 1.05;
+    const rMax = Math.max(innerRx, innerRy) * 2.05;
+    const dipThresh = Math.max(size.z * 0.05, maxExt * 0.008);
+    const cand: Array<{ x: number; y: number; z: number; dip: number }> = [];
+    for (let iy = 1; iy < grid - 1; iy++) {
+      for (let ix = 1; ix < grid - 1; ix++) {
+        const idx = iy * grid + ix;
+        if (!isMetal[idx] || !Number.isFinite(hitZs[idx])) continue;
+        const x = ox + ix * stepX, y = oy + iy * stepY;
+        const r = Math.hypot(x - cx, y - cy);
+        if (r < rMin || r > rMax) continue;
+        const nZs: number[] = [];
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const nIdx = (iy + dy) * grid + (ix + dx);
+            if (isMetal[nIdx] && Number.isFinite(hitZs[nIdx])) nZs.push(hitZs[nIdx]!);
+          }
+        }
+        if (nZs.length < 4) continue;
+        nZs.sort((a, b) => a - b);
+        const rimZ = nZs[Math.floor(nZs.length * (frontSign === 1 ? 0.85 : 0.15))]!;
+        const dip = frontSign * (rimZ - hitZs[idx]!);
+        if (dip >= dipThresh) cand.push({ x, y, z: rimZ, dip });
+      }
+    }
+    cand.sort((a, b) => b.dip - a.dip);
+    const minSep = Math.max(innerRx, innerRy) * 0.24;
+    for (const c of cand) {
+      if (frontCavities.every(k => Math.hypot(k.x - c.x, k.y - c.y) >= minSep)) {
+        frontCavities.push({ x: c.x, y: c.y, z: c.z });
+      }
+    }
+
+    const rxMid = innerRx * 1.42;
+    const ryMid = innerRy * 1.42;
+    const perim = Math.PI * (rxMid + ryMid);
+    const meleeW = Math.min(cw * 0.26, Math.max(cw * 0.13, (perim / Math.max(10, targetHaloCount)) * 0.88));
+    const meleeD = meleeW * 0.60;
+    const useCount = Math.max(10, Math.min(targetHaloCount, frontCavities.length >= 8 ? frontCavities.length : targetHaloCount));
+    const usedCav = new Set<number>();
+    const rayDir = new THREE.Vector3(0, 0, -frontSign);
+    const startZ = mid.z + frontSign * (size.z * 0.65 + maxExt * 0.4);
+    const isCushion = /cushion|square|rect|emerald|radiant/i.test(`${analysis.title} ${analysis.summary}`);
+
+    for (let i = 0; i < useCount; i++) {
+      const s = haloStones[i];
+      const a = (i / useCount) * Math.PI * 2;
+      const cosA = Math.cos(a), sinA = Math.sin(a);
+      const sq = isCushion ? 1 / Math.pow(Math.pow(Math.abs(cosA), 4) + Math.pow(Math.abs(sinA), 4), 0.25) : 1;
+      const px = cx + cosA * sq * rxMid;
+      const py = cy + sinA * sq * ryMid;
+      let bestCi = -1;
+      let bestD = meleeW * 1.3;
+      for (let ci = 0; ci < frontCavities.length; ci++) {
+        if (usedCav.has(ci)) continue;
+        const d = Math.hypot(frontCavities[ci]!.x - px, frontCavities[ci]!.y - py);
+        if (d < bestD) { bestD = d; bestCi = ci; }
+      }
+      if (bestCi >= 0) {
+        usedCav.add(bestCi);
+        const cav = frontCavities[bestCi]!;
+        placed.push({
+          id: s ? s.id : `PH_${String(i + 1).padStart(2, '0')}`,
+          role: 'halo',
+          cut: 'round',
+          position: [cav.x, cav.y, cav.z + frontSign * meleeD * 0.10],
+          normal: fNorm,
+          width: meleeW,
+          length: meleeW,
+          depth: meleeD,
+          surfaceSnapped: true,
+          color: '#f4fbff',
+          placementBasis: 'observed',
+        });
+      } else {
+        raycaster.set(new THREE.Vector3(px, py, startZ), rayDir);
+        const hits = raycaster.intersectObjects(meshes, true);
+        if (hits.length === 0) continue;
+        placed.push({
+          id: s ? s.id : `PH_${String(i + 1).padStart(2, '0')}`,
+          role: 'halo',
+          cut: 'round',
+          position: [hits[0]!.point.x, hits[0]!.point.y, hits[0]!.point.z + frontSign * meleeD * 0.10],
+          normal: fNorm,
+          width: meleeW,
+          length: meleeW,
+          depth: meleeD,
+          surfaceSnapped: true,
+          color: '#f4fbff',
+          placementBasis: 'observed',
+        });
+      }
+    }
+  }
+
+  resolveMeleeOverlaps(placed);
+  const quality = checkAssemblyQuality(placed, emptyDecision, frontCavities.length);
   return { placed, quality };
 }
 

@@ -271,32 +271,98 @@ def main() -> None:
             pipelineType=requested_pipe,
         )
 
-        save("Preparing clean full-ring RGBA input")
+        save("Preparing clean full-jewelry RGBA input")
         t0 = time.perf_counter()
-        original = Image.open(root / "original.png")
+        raw_original = Image.open(root / "original.png")
+        original = raw_original
+        item_category = str(job.get("category") or "ring").lower()
         if job.get("generateOpenSourceSemimount"):
             t_sm = time.perf_counter()
             flux_model = str(job.get("fluxModelId") or "black-forest-labs/FLUX.2-klein-4B")
             prompt = job.get("semimountPrompt") or (
-                "Edit this jewelry ring photograph into a clean, empty polished precious-metal semi-mount setting, "
-                "keeping the exact same camera angle, ring orientation, inner finger opening, and original metal color. "
+                f"Edit this {item_category} photograph into a clean, empty polished precious-metal semi-mount setting, "
+                "keeping the exact same camera angle, exact silhouette, and original metal color. "
                 "Remove all diamonds and colored gemstones, revealing clean hollow empty prong baskets and open metal seats "
                 "on a bright pure solid white studio background with soft even macro jewelry lighting."
             )
-            original = generate_open_source_semimount(
-                original,
-                prompt,
-                save,
-                model_id=flux_model,
-                num_inference_steps=job.get("fluxSteps"),
-                guidance_scale=job.get("fluxGuidanceScale"),
-                seed=int(job.get("seed", 42)),
-                pre_clean_background=bool(job.get("preCleanBackground", True)),
-            )
+            api_url = os.environ.get("JEWEL_API_URL", "").strip()
+            api_token = os.environ.get("JEWEL_BRIDGE_TOKEN", "").strip()
+            job_id = str(job.get("id") or "")
+            lease_id = str(job.get("leaseId") or "")
+            max_gate1_attempts = 2 if (api_url and api_token and job_id and lease_id) else 1
+            best_semi = None
+            best_score = -1
+            gate1_history: list[dict[str, Any]] = []
+            cur_prompt = prompt
+            for g1_idx in range(max_gate1_attempts):
+                cand = generate_open_source_semimount(
+                    raw_original,
+                    cur_prompt,
+                    save,
+                    model_id=flux_model,
+                    num_inference_steps=job.get("fluxSteps"),
+                    guidance_scale=job.get("fluxGuidanceScale"),
+                    seed=int(job.get("seed", 42)) + g1_idx * 73,
+                    pre_clean_background=bool(job.get("preCleanBackground", True)),
+                )
+                cand_path = root / f"semimount-attempt-{g1_idx + 1}.png"
+                cand.save(cand_path)
+                if max_gate1_attempts == 1:
+                    best_semi = cand
+                    break
+                # Live Gate 1 Vision Verification via Vercel /api/colab
+                try:
+                    import base64
+                    import urllib.request
+                    b64_img = base64.b64encode(cand_path.read_bytes()).decode("ascii")
+                    req_body = json.dumps({
+                        "action": "verify_semimount",
+                        "jobId": job_id,
+                        "leaseId": lease_id,
+                        "processed": b64_img,
+                        "prompt": cur_prompt,
+                    }).encode("utf-8")
+                    req = urllib.request.Request(
+                        api_url,
+                        data=req_body,
+                        headers={"X-Jewel-Token": api_token, "Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=90) as resp:
+                        vres = json.loads(resp.read().decode("utf-8"))
+                    verdict = vres.get("verdict") or {}
+                    score = int(verdict.get("totalScore", 0))
+                    passed = bool(verdict.get("pass", False))
+                    gate1_history.append({
+                        "attempt": g1_idx + 1,
+                        "score": score,
+                        "pass": passed,
+                        "defects": verdict.get("defects", []),
+                    })
+                    if score > best_score:
+                        best_score = score
+                        best_semi = cand
+                    save(f"Gate 1 Vision audit attempt {g1_idx + 1}: {score}/10 (pass={passed})")
+                    if passed and score >= 9:
+                        break
+                    refined = verdict.get("refinedFluxPrompt")
+                    if refined and isinstance(refined, str) and len(refined.strip()) >= 30 and g1_idx + 1 < max_gate1_attempts:
+                        cur_prompt = refined.strip()
+                        save(f"Gate 1 auto-retrying FLUX.2 with surgical prompt (attempt {g1_idx + 2}/{max_gate1_attempts})...")
+                    else:
+                        break
+                except Exception as v_exc:
+                    save(f"Gate 1 remote verify skipped ({v_exc}); continuing with generated semi-mount")
+                    best_semi = cand
+                    break
+            original = best_semi or original
             original.save(root / "semimount-generated.png")
             report["semimountModel"] = flux_model
             report["semimountSeconds"] = round(time.perf_counter() - t_sm, 2)
-            report["semimountPrompt"] = prompt
+            report["semimountPrompt"] = cur_prompt
+            if gate1_history:
+                report["gate1History"] = gate1_history
+                report["gate1BestScore"] = best_score
         clean_rgba = prepare_clean_ring_rgba(original)
         clean_rgba.save(root / "processed-0.png")
         report["conditioningSeconds"] = round(time.perf_counter() - t0, 2)
@@ -421,7 +487,7 @@ def main() -> None:
             glb.export(str(glb_path))
             report["postprocessSeconds"] = round(time.perf_counter() - t_post, 2)
 
-            gate2_result = validate_ring_mesh_integrity(glb_path)
+            gate2_result = validate_ring_mesh_integrity(glb_path, category=item_category)
             mesh_stats = gate2_result["stats"]
             if gate2_result["pass"] or attempt + 1 >= max_gate2_attempts:
                 break

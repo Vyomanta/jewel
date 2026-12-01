@@ -6,6 +6,7 @@ import {z} from 'zod';
 import {body} from '@/lib/http';
 import {assetUrl,bridgeToken,deleteStoreFile,getJob,getSession,hasSessionFile,hash,jobPath,jobs,listStoreFiles,locked,readSessionFile,readStoreFile,saveJob,saveSession,sessionDir,useBlobStorage,writeSessionFile,writeStoreFile} from '@/lib/store';
 import {nextRelayJob} from '@/lib/relay-queue';
+import {verifySemimountImage} from '@/lib/vision/flux-verify';
 export const runtime='nodejs';
 let lastStatusPhase='';
 let lastStatusWriteMs=0;
@@ -20,7 +21,7 @@ export async function POST(request:Request){
   try{
     headers=cors(request);const token=await bridgeToken(),provided=request.headers.get('x-jewel-token')??'';
     if(provided.length!==token.length||!timingSafeEqual(Buffer.from(provided),Buffer.from(token)))return Response.json({error:'Invalid local bridge token.'},{status:401,headers});
-    const payload=z.object({action:z.enum(['heartbeat','offline','claim','progress','chunk','complete','failed']),jobId:z.string().uuid().optional(),sessionId:z.string().uuid().optional(),leaseId:z.string().uuid().optional(),stage:z.string().max(200).optional(),data:z.string().max(500000).optional(),offset:z.number().int().min(0).optional(),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),report:z.record(z.string(),z.unknown()).optional(),processed:z.string().max(3_000_000).optional(),error:z.string().max(3000).optional()}).parse(await body(request,4*1024*1024));
+    const payload=z.object({action:z.enum(['heartbeat','offline','claim','progress','verify_semimount','chunk','complete','failed']),jobId:z.string().uuid().optional(),sessionId:z.string().uuid().optional(),leaseId:z.string().uuid().optional(),stage:z.string().max(200).optional(),data:z.string().max(500000).optional(),offset:z.number().int().min(0).optional(),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),report:z.record(z.string(),z.unknown()).optional(),processed:z.string().max(3_000_000).optional(),prompt:z.string().max(1800).optional(),error:z.string().max(3000).optional()}).parse(await body(request,4*1024*1024));
     const touchStatus=async(phase:'ready'|'processing'|'offline',message:string,force=false)=>{
       const now=Date.now();
       if(!force&&phase===lastStatusPhase&&now-lastStatusWriteMs<30_000)return;
@@ -61,6 +62,18 @@ export async function POST(request:Request){
       const session=await getSession(job.sessionId);
       if(session.analysisRevision!==job.analysisRevision)throw new Error('The input revision changed.');
       if(payload.action==='progress'){await touchStatus('processing',payload.stage??'Processing on Colab L4');job.stage=payload.stage??'Processing';await saveJob(job);return {ok:true};}
+      if(payload.action==='verify_semimount'){
+        if(!payload.processed)throw new Error('Missing semi-mount image for Gate 1 verification.');
+        await touchStatus('processing','Gate 1 Vision Audit: verifying 2D semi-mount before 3D...');
+        const origBuf=await readSessionFile(job.sessionId,'reference.png');
+        const semiBuf=Buffer.from(payload.processed,'base64');
+        const usedPrompt=payload.prompt??job.semimountPrompt??'';
+        const verdict=await verifySemimountImage(origBuf,semiBuf,usedPrompt,session.analysis?.category??'ring');
+        await writeSessionFile(job.sessionId,`gate1-verify-${job.id}.json`,JSON.stringify({...verdict,verifiedAt:new Date().toISOString()},null,2),'application/json');
+        job.stage=verdict.pass?`Gate 1 PASS (${verdict.totalScore}/10) — starting TRELLIS.2 3D`:`Gate 1 scored ${verdict.totalScore}/10 — auto-retrying FLUX.2 with surgical prompt`;
+        await saveJob(job);
+        return {ok:true,verdict};
+      }
       if(payload.action==='failed'){job.status='failed';job.error=payload.error??'Colab reconstruction failed.';job.finishedAt=new Date().toISOString();await saveJob(job);return {ok:true};}
       const chunkPrefix=`jobs/chunks/${job.id}/`;
       if(payload.action==='chunk'){

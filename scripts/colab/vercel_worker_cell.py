@@ -139,6 +139,8 @@ try:
             env["PATH"] = f"{ENV_DIR}/bin:" + env.get("PATH", "")
             env["LD_LIBRARY_PATH"] = f"{ENV_DIR}/lib:" + env.get("LD_LIBRARY_PATH", "")
             env["U2NET_HOME"] = "/content/drive/MyDrive/Jewel_Trellis2_Cache/rembg"
+            env["JEWEL_API_URL"] = API
+            env["JEWEL_BRIDGE_TOKEN"] = BRIDGE_TOKEN
 
             post_api({"action": "progress", "jobId": job_id, "leaseId": lease_id, "stage": "Running FLUX.2 semi-mount + TRELLIS.2 1024 on Colab L4..."})
             proc = subprocess.run(

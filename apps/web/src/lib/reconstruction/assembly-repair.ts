@@ -63,6 +63,7 @@ export function applyRepairDirectivesToPlacement(
   rawDirectives: AssemblyRepairDirectives,
   symmetryDecision?: SymmetryDecision,
   detectedCavityCount = 0,
+  baselinePlaced?: PlacedStone3D[],
 ): AppliedRepairResult {
   const directives = clampRepairDirectives(rawDirectives);
   const nextPlaced: PlacedStone3D[] = placed.map(stone => ({
@@ -70,6 +71,7 @@ export function applyRepairDirectivesToPlacement(
     position: [...stone.position] as [number, number, number],
     normal: [...stone.normal] as [number, number, number],
   }));
+  const baseById = new Map((baselinePlaced ?? placed).map(s => [s.id, s]));
   const appliedChanges: string[] = [];
 
   for (const stone of nextPlaced) {
@@ -80,10 +82,17 @@ export function applyRepairDirectivesToPlacement(
 
     if (stone.role === 'center') {
       if (Math.abs(directives.centerScaleFactor - 1) >= 0.01) {
-        stone.width *= directives.centerScaleFactor;
-        stone.length *= directives.centerScaleFactor;
-        stone.depth *= directives.centerScaleFactor;
-        appliedChanges.push(`centerScale=${directives.centerScaleFactor.toFixed(2)}x`);
+        const base = baseById.get(stone.id);
+        const maxW = base ? base.width * 1.25 : stone.width * 1.25;
+        const minW = base ? base.width * 0.80 : stone.width * 0.80;
+        const targetW = clamp(stone.width * directives.centerScaleFactor, minW, maxW);
+        const effectiveScale = stone.width > 1e-6 ? targetW / stone.width : 1;
+        if (Math.abs(effectiveScale - 1) >= 0.01) {
+          stone.width *= effectiveScale;
+          stone.length *= effectiveScale;
+          stone.depth *= effectiveScale;
+          appliedChanges.push(`centerScale=${effectiveScale.toFixed(2)}x`);
+        }
       }
       if (Math.abs(directives.centerDepthOffsetFactor) >= 0.01) {
         const shift = stone.depth * directives.centerDepthOffsetFactor;
@@ -199,7 +208,7 @@ export async function runGate4AutoRepairLoop(params: {
   renderAssembly: (placed: PlacedStone3D[], metalHex: string, round: number) => Promise<Buffer>;
   auditRender: (
     renderBytes: Buffer,
-    options: { targetScore: number; priorAttempts: PriorRepairAttemptSummary[]; currentMetalHex: string },
+    options: { targetScore: number; priorAttempts: PriorRepairAttemptSummary[]; currentMetalHex: string; gate3Pass: boolean },
   ) => Promise<AssemblyAuditResult>;
 }): Promise<Gate4AutoRepairLoopResult> {
   const targetScore = Math.max(8, Math.min(10, params.targetScore ?? 9));
@@ -218,6 +227,7 @@ export async function runGate4AutoRepairLoop(params: {
     targetScore,
     priorAttempts,
     currentMetalHex,
+    gate3Pass: currentQuality.gate3Pass,
   });
 
   let bestScore = currentAudit.totalScore;
@@ -264,6 +274,7 @@ export async function runGate4AutoRepairLoop(params: {
       directives,
       params.symmetryDecision,
       params.detectedCavityCount ?? 0,
+      params.initialPlaced,
     );
 
     if (repaired.appliedChanges.length === 0) {
@@ -284,6 +295,7 @@ export async function runGate4AutoRepairLoop(params: {
       targetScore,
       priorAttempts,
       currentMetalHex: repaired.metalHex,
+      gate3Pass: repaired.quality.gate3Pass,
     });
 
     const didDrop = nextAudit.totalScore < bestScore;

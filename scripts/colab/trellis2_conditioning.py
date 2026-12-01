@@ -223,12 +223,12 @@ def inspect_glb_mesh(glb_path: Path) -> dict[str, Any]:
     }
 
 
-def validate_ring_mesh_integrity(glb_path: Path, min_faces: int = 2000) -> dict[str, Any]:
+def validate_ring_mesh_integrity(glb_path: Path, min_faces: int = 2000, category: str = "ring") -> dict[str, Any]:
     """
     Gate 2 Automated 3D Mesh Integrity Check:
-    Verifies (1) single intact component (not shattered), (2) genuine open inner
-    finger bore (center of ring plane is empty, not filled solid), and (3) valid
-    finite geometry and non-degenerate aspect ratio.
+    - All categories: verifies (1) single intact component (not shattered) and (2) valid finite proportions.
+    - Rings only: also verifies (3) genuine open inner finger bore and (4) 360° closed-hoop continuity
+      (catches broken C-shaped open shanks!).
     """
     import trimesh
 
@@ -243,39 +243,59 @@ def validate_ring_mesh_integrity(glb_path: Path, min_faces: int = 2000) -> dict[
     min_ext = float(np.min(ext)) if len(ext) == 3 else 0.0
     proportions_ok = bool(finite_ok and stats["faces"] >= min_faces and max_ext > 1e-4 and (min_ext / max_ext) >= 0.08)
 
-    # Finger-hole openness check: project vertices onto the two largest principal axes
-    # (the ring plane) and verify the central 24% core around the ring centroid is empty.
-    centered = all_verts - all_verts.mean(axis=0, keepdims=True)
-    cov = np.cov(centered.T)
-    eigvals, eigvecs = np.linalg.eigh(cov)
-    # Two largest axes span the ring hoop; smallest axis is through the finger hole
-    plane_u = eigvecs[:, 2]
-    plane_v = eigvecs[:, 1]
-    proj_u = centered @ plane_u
-    proj_v = centered @ plane_v
-    radius_est = float(np.percentile(np.hypot(proj_u, proj_v), 92))
-    # Shift along crown-to-shank axis slightly toward the hoop center (median of U/V)
-    cu = float(np.median(proj_u))
-    cv = float(np.median(proj_v))
-    core_dist = np.hypot(proj_u - cu, proj_v - cv)
-    core_ratio = float(np.mean(core_dist < (radius_est * 0.34))) if radius_est > 1e-5 else 1.0
-    has_open_finger_hole = bool(core_ratio < 0.015)
+    is_ring = (category or "ring").lower() == "ring"
+    core_ratio = 0.0
+    has_open_finger_hole = True
+    hoop_coverage = 1.0
+    closed_hoop_ok = True
+
+    if is_ring:
+        # Finger-hole openness + 360° closed-hoop continuity on the ring plane
+        centered = all_verts - all_verts.mean(axis=0, keepdims=True)
+        cov = np.cov(centered.T)
+        eigvals, eigvecs = np.linalg.eigh(cov)
+        plane_u = eigvecs[:, 2]
+        plane_v = eigvecs[:, 1]
+        proj_u = centered @ plane_u
+        proj_v = centered @ plane_v
+        radius_est = float(np.percentile(np.hypot(proj_u, proj_v), 92))
+        cu = float(np.median(proj_u))
+        cv = float(np.median(proj_v))
+        du = proj_u - cu
+        dv = proj_v - cv
+        core_dist = np.hypot(du, dv)
+        core_ratio = float(np.mean(core_dist < (radius_est * 0.34))) if radius_est > 1e-5 else 1.0
+        has_open_finger_hole = bool(core_ratio < 0.015)
+
+        # 24 angular sectors (15° each) around the ring hoop: a broken C-shaped shank leaves >= 1 empty sector
+        ring_mask = core_dist >= (radius_est * 0.30)
+        angles = np.arctan2(dv[ring_mask], du[ring_mask])
+        bins = np.floor(((angles + np.pi) / (2.0 * np.pi)) * 24).astype(int)
+        bins = np.clip(bins, 0, 23)
+        counts = np.bincount(bins, minlength=24)
+        hoop_coverage = float(np.mean(counts > 0))
+        closed_hoop_ok = bool(hoop_coverage >= 0.95)
 
     single_component = bool(stats["components"] == 1)
     defects: list[str] = []
     if not single_component:
-        defects.append(f"Mesh split into {stats['components']} major components (expected 1 intact ring).")
-    if not has_open_finger_hole:
+        defects.append(f"Mesh split into {stats['components']} major components (expected 1 intact {category}).")
+    if is_ring and not has_open_finger_hole:
         defects.append(f"Inner finger bore appears filled or occluded (core vertex ratio {core_ratio:.3f}).")
+    if is_ring and not closed_hoop_ok:
+        defects.append(f"Ring shank is broken open (C-shape gap; 360° hoop coverage {hoop_coverage:.2f}).")
     if not proportions_ok:
         defects.append(f"Degenerate mesh geometry (faces={stats['faces']}, extents={stats['extents']}).")
 
-    passed = bool(single_component and has_open_finger_hole and proportions_ok)
+    passed = bool(single_component and has_open_finger_hole and closed_hoop_ok and proportions_ok)
     return {
         "pass": passed,
         "checks": {
+            "category": category,
             "singleComponent": single_component,
             "hasOpenFingerHole": has_open_finger_hole,
+            "closedHoopOk": closed_hoop_ok,
+            "hoopCoverage": round(hoop_coverage, 3),
             "proportionsOk": proportions_ok,
             "coreVertexRatio": round(core_ratio, 4),
         },

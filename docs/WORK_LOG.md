@@ -388,3 +388,13 @@ their provenance or claim that their outputs meet production requirements.
 
 - **Vision Sanitizer (`apps/web/src/lib/vision.ts`):** Added `sanitizeRawAnalysis()` before `AnalysisSchema.parse()` to safely clamp out-of-range coordinates (`0..1000`), ensure valid boxes (`y0 < y1`, `x0 < x1`), convert `<= 0` dimensions to `null`, trim over-long strings/arrays, and deduplicate colliding IDs; also surfaces exact Zod issue paths if validation ever still fails.
 - **All Jewelry Categories Unlocked (`apps/web/src/app/api/sessions/[id]/jobs/route.ts`, `apps/web/src/lib/lab-schema.ts`):** Removed the legacy ring-only guard so earrings, pendants, bracelets, and necklaces can run FLUX.2 + TRELLIS.2 3D reconstruction, setting `enableMeshGate: isRing` so already-running Colab L4 workers handle non-ring items cleanly without requiring a Colab restart.
+
+
+## 2026-12-01 20:49 IST — Full Category-Aware 4-Gate Self-Healing Pipeline (Ring, Pendant/Necklace, Earring)
+
+- **Gate 1 Category-Aware Prompting & Live Auto-Retry (`apps/web/src/lib/vision/flux-prompt.ts`, `flux-verify.ts`, `apps/web/src/app/api/colab/route.ts`, `scripts/colab/trellis2_worker.py`, `vercel_worker_cell.py`):**
+  - Added explicit category guidance for `pendant`/`necklace` (remove hanging chain, preserve cushion/oval outline & top bail) and `earring`, plus category-aware Gate 1 verification criteria.
+  - Added `action: "verify_semimount"` to `/api/colab` so `trellis2_worker.py` verifies every FLUX.2 semi-mount via server-side Gemini Vision and auto-retries with `refinedFluxPrompt` (up to 2 attempts) BEFORE `TRELLIS.2` runs.
+- **Gate 2 360° Closed-Hoop Guard & Category Integrity (`scripts/colab/trellis2_conditioning.py`):** Added 24-sector 360° hoop coverage check (`hoopCoverage >= 0.95`) for rings to automatically reject and retry broken C-shaped open shanks, while skipping ring-only finger-bore/hoop checks for pendants/necklaces/earrings.
+- **Gate 3 Frontal-Plane Pendant/Earring Adapter (`apps/web/src/lib/reconstruction/stone-placement.ts`):** Added `placeStonesOnFrontalJewelryMesh()` dispatching automatically for `pendant`/`necklace`/`earring` — scans the frontal XY face (`±Z`) to find the enclosed front opening, seats the center stone facing `+Z`, and snaps halo melee 1-to-1 into front-facing drilled pockets.
+- **Gate 4 Cumulative Scale Cap & Live `gate3Pass` (`apps/web/src/lib/reconstruction/assembly-repair.ts`):** Capped cumulative center scale to `[0.80x, 1.25x]` relative to Round 0 and passed live post-repair `gate3Pass` into every Gate 4 round.
