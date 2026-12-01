@@ -165,14 +165,14 @@ export async function extractRingColorsFromImage(
 
       const [r, g, b] = getRgb(x, y);
       const [h, s, v] = rgbToHsv(r, g, b);
-      // Exclude pure white studio background and pitch black background
-      if (v > 0.94 && s < 0.05) continue;
+      // Exclude bright neutral studio backdrop (off-white/light-grey paper) and pitch-black backdrop
+      if (v > 0.80 && s < 0.09) continue;
       if (v < 0.12) continue;
 
       totalMetal++;
-      if (s >= 0.18 && h >= 28 && h <= 58) yellowCount++;
-      else if (s >= 0.16 && (h < 28 || h >= 340)) roseCount++;
-      else if (s < 0.14 && v >= 0.35 && v <= 0.92) whiteCount++;
+      if (s >= 0.14 && (h < 29 || h >= 338)) roseCount++;
+      else if (s >= 0.16 && h >= 29 && h <= 58) yellowCount++;
+      else if (s < 0.12 && v >= 0.30 && v <= 0.85) whiteCount++;
     }
   }
 
@@ -180,19 +180,25 @@ export async function extractRingColorsFromImage(
   const roseFrac = roseCount / Math.max(1, totalMetal);
   const whiteFrac = whiteCount / Math.max(1, totalMetal);
 
+  // Cross-check with Vision's explicit alloy text so bright studio highlights never misclassify rose/yellow gold as white gold
+  const metalText = `${analysis.title} ${analysis.summary} ${analysis.ring.profile ?? ''}`.toLowerCase();
+  const textTwoTone = /two[\s-]*tone|bi[\s-]*color|rose\s+gold.*white\s+gold|white\s+gold.*rose\s+gold|yellow\s+gold.*white\s+gold|white\s+gold.*yellow\s+gold/i.test(metalText);
+  const textRose = !textTwoTone && /\brose\s+gold\b|\bpink\s+gold\b|\bcopper\s+gold\b/i.test(metalText);
+  const textYellow = !textTwoTone && /\byellow\s+gold\b/i.test(metalText);
+
   let metalTone: MetalTone = 'white_gold';
   let metalHex = '#f0f2f6';
   let metalRgb: [number, number, number] = [240, 242, 246];
 
-  if (roseFrac > 0.22 && roseFrac > yellowFrac) {
-    metalTone = 'rose_gold';
-    metalHex = '#e2a490';
-    metalRgb = [226, 164, 144];
-  } else if (yellowFrac > 0.28 && whiteFrac > 0.28) {
+  if (textTwoTone || (yellowFrac > 0.25 && whiteFrac > 0.25)) {
     metalTone = 'two_tone_yellow_white';
     metalHex = '#e6c16a';
     metalRgb = [230, 193, 106];
-  } else if (yellowFrac > 0.22) {
+  } else if (textRose || (roseFrac > 0.16 && roseFrac >= yellowFrac * 0.9)) {
+    metalTone = 'rose_gold';
+    metalHex = '#e0a387';
+    metalRgb = [224, 163, 135];
+  } else if (textYellow || yellowFrac > 0.18) {
     metalTone = 'yellow_gold';
     metalHex = '#e6c16a';
     metalRgb = [230, 193, 106];

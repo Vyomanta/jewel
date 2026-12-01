@@ -11,6 +11,8 @@ export type PlacedStone3D = {
   position: [number, number, number];
   /** Outward surface normal (+Y of the gemstone aligns with this). */
   normal: [number, number, number];
+  /** Optional in-plane yaw rotation (radians around `normal`) to align fancy cuts to rectangular/oval baskets. */
+  yawRad?: number;
   /** Width, length, depth in canonical mesh units. */
   width: number;
   length: number;
@@ -260,6 +262,7 @@ type BasketMeasurement = {
   prongTopY: number;
   basketBaseY: number;
   prongPlaneNormal: [number, number, number];
+  centerYawRad: number;
   innerRadius: number;
   innerRadiusX: number;
   innerRadiusZ: number;
@@ -445,6 +448,7 @@ function measureRingAndBasket(meshes: THREE.Object3D[], R: number): BasketMeasur
       prongTopY: R * 1.15,
       basketBaseY: R * 0.85,
       prongPlaneNormal: [0, 1, 0],
+      centerYawRad: 0,
       innerRadius: R * 0.26,
       innerRadiusX: R * 0.26,
       innerRadiusZ: R * 0.26,
@@ -486,6 +490,7 @@ function measureRingAndBasket(meshes: THREE.Object3D[], R: number): BasketMeasur
       prongTopY: maxY,
       basketBaseY: maxY - R * 0.25,
       prongPlaneNormal: [0, 1, 0],
+      centerYawRad: 0,
       innerRadius: R * 0.26,
       innerRadiusX: R * 0.26,
       innerRadiusZ: R * 0.26,
@@ -602,6 +607,7 @@ function measureRingAndBasket(meshes: THREE.Object3D[], R: number): BasketMeasur
 
   let haloOuterRadiusX = Math.max((hMaxX - hMinX) / 2, innerRadiusX * 1.45);
   let haloOuterRadiusZ = Math.max((hMaxZ - hMinZ) / 2, innerRadiusZ * 1.45);
+  let centerYawRad = 0;
 
   if (bestHole.length >= 6) {
     let minHx = Infinity, maxHx = -Infinity, minHz = Infinity, maxHz = -Infinity;
@@ -638,6 +644,50 @@ function measureRingAndBasket(meshes: THREE.Object3D[], R: number): BasketMeasur
     cz = meanZ * 0.6 + bboxZ * 0.4;
     innerRadiusX = Math.max(R * 0.14, (maxHx - minHx + stepX) / 2);
     innerRadiusZ = Math.max(R * 0.14, (maxHz - minHz + stepZ) / 2);
+
+    // 2D PCA on the hollow center opening to align rectangular/oval/cushion stone yaw & true rotated span
+    let cxx = 0, czz = 0, cxz = 0;
+    for (const idx of bestHole) {
+      const iz = Math.floor(idx / grid), ix = idx % grid;
+      const dx = gridOriginX + ix * stepX - cx;
+      const dz = gridOriginZ + iz * stepZ - cz;
+      cxx += dx * dx;
+      czz += dz * dz;
+      cxz += dx * dz;
+    }
+    const tr = cxx + czz;
+    const diff = cxx - czz;
+    const disc = Math.sqrt(diff * diff + 4 * cxz * cxz);
+    const l1 = (tr + disc) * 0.5;
+    const l2 = Math.max(1e-9, (tr - disc) * 0.5);
+    if (l1 / l2 > 1.15) {
+      // Major eigenvector (ux, uz) aligns with gemstone local +Z (length)
+      let ux = Math.abs(cxz) > 1e-8 ? l1 - czz : (cxx >= czz ? 1 : 0);
+      let uz = Math.abs(cxz) > 1e-8 ? cxz : (cxx >= czz ? 0 : 1);
+      const uLen = Math.hypot(ux, uz) || 1;
+      ux /= uLen;
+      uz /= uLen;
+      if (uz < 0) { ux = -ux; uz = -uz; }
+      centerYawRad = Math.atan2(ux, uz);
+      // Minor axis is perpendicular: (vx, vz) = (uz, -ux)
+      const vx = uz, vz = -ux;
+      let minMaj = Infinity, maxMaj = -Infinity, minMin = Infinity, maxMin = -Infinity;
+      for (const idx of bestHole) {
+        const iz = Math.floor(idx / grid), ix = idx % grid;
+        const dx = gridOriginX + ix * stepX - cx;
+        const dz = gridOriginZ + iz * stepZ - cz;
+        const pMaj = dx * ux + dz * uz;
+        const pMin = dx * vx + dz * vz;
+        if (pMaj < minMaj) minMaj = pMaj;
+        if (pMaj > maxMaj) maxMaj = pMaj;
+        if (pMin < minMin) minMin = pMin;
+        if (pMin > maxMin) maxMin = pMin;
+      }
+      const rotHalfMin = Math.max(R * 0.14, (maxMin - minMin + Math.min(stepX, stepZ)) / 2);
+      const rotHalfMaj = Math.max(R * 0.14, (maxMaj - minMaj + Math.max(stepX, stepZ)) / 2);
+      innerRadiusX = rotHalfMin;
+      innerRadiusZ = rotHalfMaj;
+    }
     prongTipRadius = (innerRadiusX + innerRadiusZ) / 2;
 
     // Measure the true 3D outer halo metal rim radius radially from (cx, cz) across non-shank directions
@@ -707,6 +757,7 @@ function measureRingAndBasket(meshes: THREE.Object3D[], R: number): BasketMeasur
     prongTopY: avgTipY,
     basketBaseY,
     prongPlaneNormal,
+    centerYawRad,
     innerRadius,
     innerRadiusX,
     innerRadiusZ,
@@ -717,6 +768,65 @@ function measureRingAndBasket(meshes: THREE.Object3D[], R: number): BasketMeasur
     shankOuterRadius,
     shankWidthZ,
   };
+}
+
+/**
+ * Detect actual 3D drilled pavé pocket centers along the upper shoulder shank
+ * by finding radial surface depth dips below the smooth local shank profile.
+ */
+function detectShankPocketAngles(
+  raycaster: THREE.Raycaster,
+  meshes: THREE.Object3D[],
+  geom: ReturnType<typeof measureRingAndBasket>,
+  maxExtent: number,
+  side: -1 | 1,
+  startAngle: number,
+  endAngle: number,
+  minSepRad: number,
+): Array<{ theta: number; smoothR: number }> {
+  const step = 0.018;
+  const origin = new THREE.Vector3(geom.centerX, geom.shankCenterY, geom.centerZ);
+  const samples: Array<{ theta: number; r: number }> = [];
+  for (let a = startAngle; a <= endAngle; a += step) {
+    const theta = side * a;
+    const dir = new THREE.Vector3(Math.sin(theta), Math.cos(theta), 0).normalize();
+    const snap = snapToSurfaceAt(raycaster, meshes, dir, origin, geom.shankOuterRadius, maxExtent, 0);
+    if (!snap.snapped) continue;
+    const r = snap.pos.distanceTo(origin);
+    samples.push({ theta: a, r });
+  }
+  if (samples.length < 7) return [];
+
+  const dips: Array<{ theta: number; dip: number; smoothR: number }> = [];
+  for (let i = 2; i < samples.length - 2; i++) {
+    const neighbors: number[] = [];
+    for (let k = Math.max(0, i - 4); k <= Math.min(samples.length - 1, i + 4); k++) {
+      if (k !== i) neighbors.push(samples[k]!.r);
+    }
+    neighbors.sort((a, b) => a - b);
+    const smoothR = neighbors[Math.floor(neighbors.length * 0.85)]!;
+    const dip = smoothR - samples[i]!.r;
+    dips.push({ theta: samples[i]!.theta, dip, smoothR });
+  }
+
+  const threshold = Math.max(geom.shankOuterRadius * 0.010, maxExtent * 0.005);
+  const peaks: Array<{ theta: number; dip: number; smoothR: number }> = [];
+  for (let i = 1; i < dips.length - 1; i++) {
+    const cur = dips[i]!;
+    if (cur.dip >= threshold && cur.dip > dips[i - 1]!.dip && cur.dip >= dips[i + 1]!.dip) {
+      peaks.push(cur);
+    }
+  }
+  // Greedy non-maximum suppression by dip strength so each physical drilled hole gets 1 centered stone
+  peaks.sort((a, b) => b.dip - a.dip);
+  const chosen: Array<{ theta: number; smoothR: number }> = [];
+  for (const p of peaks) {
+    if (chosen.every(c => Math.abs(c.theta - p.theta) >= minSepRad)) {
+      chosen.push({ theta: p.theta, smoothR: p.smoothR });
+    }
+  }
+  chosen.sort((a, b) => a.theta - b.theta);
+  return chosen;
 }
 
 /**
@@ -868,23 +978,26 @@ export function placeStonesOnRingMesh(
   });
   const centerSpan = boxSpan(centerStone);
 
-  // Size center diamond snugly into the 4 prong seats (girdle tucks slightly under prong tips!)
+  // Size center diamond snugly inside the 4 prong tips (zero side gap, never covering the prongs!)
   const isFancyCut = centerStone.cut !== 'round' && centerStone.cut !== 'unknown';
-  const measuredW = Math.min(geom.outerRadius * 2.16, Math.max(geom.innerRadiusX * 2.18, R * 0.28));
-  const measuredL = Math.min(geom.outerRadius * 2.30, Math.max(geom.innerRadiusZ * 2.18, R * 0.28));
-  const centerWidth = isFancyCut ? measuredW : Math.min(geom.outerRadius * 2.20, Math.max(geom.innerRadius * 2.22, R * 0.28));
+  const measuredW = Math.min(geom.outerRadius * 2.14, Math.max(geom.innerRadiusX * 2.18, R * 0.28));
+  const measuredL = Math.min(geom.outerRadius * 2.22, Math.max(geom.innerRadiusZ * 2.12, R * 0.28));
+  const centerWidth = isFancyCut ? measuredW : Math.min(geom.outerRadius * 2.18, Math.max(geom.innerRadius * 2.20, R * 0.28));
   const centerLength = isFancyCut ? measuredL : centerWidth;
-  const centerDepth = Math.min(centerWidth, centerLength) * 0.6;
+  const centerDepth = Math.min(centerWidth, centerLength) * 0.60;
 
-  // 1. Seat center stone dead-center inside the 4 measured prong tips, tilted to the exact rim plane normal
+  // 1. Seat center stone dead-center inside the 4 measured prong tips, tilted to the exact rim plane normal.
+  //    Only apply yaw for genuinely diagonal/angled settings (> 20°), avoiding tilted-halo XZ parallelogram skew.
   const pNorm = new THREE.Vector3(...geom.prongPlaneNormal).normalize();
-  const centerPos = new THREE.Vector3(geom.centerX, geom.prongTopY, geom.centerZ).addScaledVector(pNorm, -centerDepth * 0.16);
+  const centerPos = new THREE.Vector3(geom.centerX, geom.prongTopY, geom.centerZ).addScaledVector(pNorm, -centerDepth * 0.06);
+  const appliedYaw = isFancyCut && Math.abs(geom.centerYawRad) > 0.35 ? geom.centerYawRad : 0;
   placed.push({
     id: centerStone.id,
     role: centerStone.role,
     cut: centerStone.cut,
     position: [centerPos.x, centerPos.y, centerPos.z],
     normal: [pNorm.x, pNorm.y, pNorm.z],
+    yawRad: appliedYaw,
     width: centerWidth,
     length: centerLength,
     depth: centerDepth,
@@ -979,12 +1092,12 @@ export function placeStonesOnRingMesh(
       const isRectCut = ['emerald', 'radiant', 'princess', 'asscher', 'baguette', 'cushion'].includes(centerStone.cut);
 
       // Measure actual halo rim mid-radius & rim thickness directly from the 3D mesh
-      const rxInner = Math.max(geom.innerRadiusX, centerWidth * 0.50);
-      const rzInner = Math.max(geom.innerRadiusZ, centerLength * 0.50);
+      const rxInner = geom.innerRadiusX;
+      const rzInner = geom.innerRadiusZ;
       const rxOuter = Math.max(geom.haloOuterRadiusX, rxInner * 1.38);
       const rzOuter = Math.max(geom.haloOuterRadiusZ, rzInner * 1.38);
-      const rxMid = (rxInner + rxOuter) * 0.52;
-      const rzMid = (rzInner + rzOuter) * 0.52;
+      const rxMid = (rxInner + rxOuter) * 0.49;
+      const rzMid = (rzInner + rzOuter) * 0.49;
       const rimThickness = Math.max((rxOuter - rxInner + rzOuter - rzInner) * 0.5, centerWidth * 0.16);
       const midPerimeter = Math.PI * (rxMid + rzMid);
       // Size halo melee to fill ~82% of the halo rim width while packing tightly around the full 360° rim
@@ -1030,6 +1143,7 @@ export function placeStonesOnRingMesh(
         // Orthonormal basis (u, v) on the tilted halo plane
         const uAxis = new THREE.Vector3(1, 0, 0).addScaledVector(pNorm, -pNorm.x).normalize();
         const vAxis = new THREE.Vector3().crossVectors(pNorm, uAxis).normalize();
+        const usedCavities = new Set<number>();
         for (let i = 0; i < haloCount; i++) {
           const s = halos[i];
           const a = (i / haloCount) * 2 * Math.PI;
@@ -1044,9 +1158,24 @@ export function placeStonesOnRingMesh(
           const rayStart = planePt.clone().addScaledVector(pNorm, frame.maxExtent * 0.45);
           raycaster.set(rayStart, rayDir);
           const hits = raycaster.intersectObjects(meshes, true);
-          const seatPt = hits.length > 0
-            ? hits[0]!.point.clone().addScaledVector(pNorm, finalMeleeW * 0.08)
-            : planePt.clone().addScaledVector(pNorm, finalMeleeW * 0.04);
+          // 1-to-1 snap onto any unclaimed nearby real 3D drilled halo cavity so stones never stack!
+          let bestCavIdx = -1;
+          let bestCavDist = finalMeleeW * 1.15;
+          for (let ci = 0; ci < cavities.length; ci++) {
+            if (usedCavities.has(ci)) continue;
+            const cav = cavities[ci]!;
+            const d = Math.hypot(cav.x - planePt.x, cav.z - planePt.z);
+            if (d < bestCavDist) {
+              bestCavDist = d;
+              bestCavIdx = ci;
+            }
+          }
+          const bestCav = bestCavIdx >= 0 ? cavities[bestCavIdx]! : null;
+          if (bestCavIdx >= 0) usedCavities.add(bestCavIdx);
+          if (!bestCav && hits.length === 0) continue;
+          const seatPt = bestCav
+            ? new THREE.Vector3(bestCav.x, bestCav.y, bestCav.z).addScaledVector(pNorm, finalMeleeW * 0.14)
+            : hits[0]!.point.clone().addScaledVector(pNorm, finalMeleeW * 0.10);
           placed.push({
             id: s ? s.id : `H_${String(i + 1).padStart(2, '0')}`,
             role: 'halo',
@@ -1056,7 +1185,7 @@ export function placeStonesOnRingMesh(
             width: finalMeleeW,
             length: finalMeleeW,
             depth: finalMeleeW * 0.62,
-            surfaceSnapped: hits.length > 0,
+            surfaceSnapped: true,
             color: s ? colorFor(s) : '#f4fbff',
             placementBasis: 'observed',
           });
@@ -1135,7 +1264,46 @@ export function placeStonesOnRingMesh(
         return;
       }
 
-      // Pack shoulder pavé tightly edge-to-edge along the arc (exact ~6% spacing for shared micro-prongs)
+      // Prefer real 3D drilled shoulder pockets detected on the shank; seat each diamond PROUD at the smooth rim height!
+      const minSepRad = (meleeW * 0.90) / Math.max(geom.shankOuterRadius, 1e-3);
+      const pockets = detectShankPocketAngles(
+        raycaster,
+        meshes,
+        geom,
+        frame.maxExtent,
+        side,
+        startAngle,
+        Math.min(1.58, endAngle + 0.22),
+        minSepRad,
+      );
+      if (pockets.length >= 2) {
+        const usePockets = pockets.slice(0, Math.max(targetCount, pockets.length));
+        const rowOrigin = new THREE.Vector3(geom.centerX, geom.shankCenterY, geom.centerZ);
+        for (let slot = 0; slot < usePockets.length; slot++) {
+          const s = ordered[slot];
+          const pk = usePockets[slot]!;
+          const theta = side * pk.theta;
+          const dir = new THREE.Vector3(Math.sin(theta), Math.cos(theta), 0).normalize();
+          // Seat proud at the smooth outer shank rim (+10% depth) instead of buried at the bottom of the drilled hole
+          const seatPos = rowOrigin.clone().addScaledVector(dir, pk.smoothR + meleeD * 0.10);
+          placed.push({
+            id: s ? s.id : `${sideTag}_${String(slot + 1).padStart(2, '0')}`,
+            role: 'pave',
+            cut: s && s.cut !== 'unknown' ? s.cut : 'round',
+            position: [seatPos.x, seatPos.y, seatPos.z],
+            normal: [dir.x, dir.y, dir.z],
+            width: meleeW,
+            length: meleeW,
+            depth: meleeD,
+            surfaceSnapped: true,
+            color: '#f4fbff',
+            placementBasis: 'observed',
+          });
+        }
+        return;
+      }
+
+      // Smooth-shank fallback: pack shoulder pavé tightly edge-to-edge along the arc
       const fitCount = Math.min(targetCount, Math.max(1, Math.floor(arcLen / (meleeW * 1.02))));
       const actualArcSpan = fitCount > 1
         ? Math.min(endAngle - startAngle, ((fitCount - 1) * meleeW * 1.06) / Math.max(geom.shankOuterRadius, 1e-3))
@@ -1215,7 +1383,7 @@ export function placeStonesOnRingMesh(
       );
       if (alreadyPresent) continue;
 
-      // Per-stone 3D metal verification: require solid metal at the mirrored surface.
+      // Per-stone 3D metal verification: require solid metal at the mirrored surface + zero post-snap overlap.
       const mirrorDir = new THREE.Vector3(-s.normal[0], s.normal[1], s.normal[2]);
       if (mirrorDir.lengthSq() < 1e-6) continue;
       mirrorDir.normalize();
@@ -1223,6 +1391,17 @@ export function placeStonesOnRingMesh(
       if (!snap.snapped) continue;
       const drift = Math.hypot(snap.pos.x - mx, snap.pos.y - my, snap.pos.z - mz);
       if (drift > maxSnapDrift) continue;
+      const sr = Math.max(s.width, s.length) * 0.45;
+      const collidesPostSnap = originals.some(existing => {
+        if (existing.role === 'center') return false;
+        const er = Math.max(existing.width, existing.length) * 0.45;
+        return Math.hypot(
+          existing.position[0] - snap.pos.x,
+          existing.position[1] - snap.pos.y,
+          existing.position[2] - snap.pos.z,
+        ) < (sr + er) * 0.86;
+      });
+      if (collidesPostSnap) continue;
 
       placed.push({
         ...s,
@@ -1242,7 +1421,7 @@ export function placeStonesOnRingMesh(
 }
 
 /** Gently shrink colliding melee stones (halo/pave) so adjacent stones never intersect. */
-function resolveMeleeOverlaps(placed: PlacedStone3D[]): void {
+export function resolveMeleeOverlaps(placed: PlacedStone3D[]): void {
   for (let pass = 0; pass < 3; pass++) {
     let adjusted = false;
     for (let i = 0; i < placed.length; i++) {

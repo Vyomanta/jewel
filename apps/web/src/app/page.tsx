@@ -102,6 +102,11 @@ export default function Page() {
   const [mode, setMode] = useState<Mode>('single');
   const [inset, setInset] = useState(0.08);
   const [reviewed, setReviewed] = useState(false);
+  const [autoBuildOnUpload, setAutoBuildOnUpload] = useState(true);
+
+  const colabNotebookUrl =
+    process.env.NEXT_PUBLIC_COLAB_NOTEBOOK_URL ||
+    'https://colab.research.google.com/github/Vyomanta/jewel/blob/main/experiments/trellis/Jewelry_Lab_OneClick_Colab.ipynb';
 
   useEffect(() => {
     api<typeof config>('/api/config')
@@ -180,7 +185,11 @@ export default function Page() {
     if (!file && !session) return;
     setError('');
     setNotice('');
-    setBusy('Uploading & analyzing gemstones, cuts, and ring symmetry…');
+    setBusy(
+      autoBuildOnUpload
+        ? 'Uploading, analyzing gemstones & starting Colab L4 3D build…'
+        : 'Uploading & analyzing gemstones, cuts, and ring symmetry…',
+    );
     setJob(null);
     try {
       let created = session;
@@ -196,8 +205,32 @@ export default function Page() {
       window.history.replaceState(null, '', `/?session=${created.id}`);
       const analyzed = await api<LabSession>(`/api/sessions/${created.id}/analyze`, { method: 'POST' });
       setSession(analyzed);
-      setStones(analyzed.analysis!.stones);
-      setSelected(analyzed.analysis!.stones.map(s => s.id));
+      const detectedStones = analyzed.analysis!.stones;
+      setStones(detectedStones);
+      setSelected(detectedStones.map(s => s.id));
+
+      if (autoBuildOnUpload) {
+        setBusy('Queuing Gate 1 FLUX.2 semi-mount + Gate 2 TRELLIS.2 3D on Colab L4…');
+        const queued = await api<Job>(`/api/sessions/${analyzed.id}/jobs`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'single',
+            reviewed: true,
+            generateOpenSourceSemimount: true,
+            maskInset: inset,
+            stones: detectedStones,
+          }),
+        });
+        setJob(queued);
+        setStep('semimount');
+        window.history.replaceState(null, '', `/?session=${analyzed.id}&job=${queued.id}`);
+        setNotice(
+          relayConnected
+            ? 'Colab L4 is ON — automatically building your hollow semi-mount & 3D ring now!'
+            : 'Job queued! Click "Open Colab Worker ↗" above and press ▶ (ON) to start building immediately.',
+        );
+      }
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -406,10 +439,21 @@ export default function Page() {
               Detect every gemstone, generate a hollow metal semi-mount, customize CAD diamonds in 3D, and export a millimeter `.3dm` / `.step` package for jewelry CAD experts.
             </p>
           </div>
-          <span className={`colab-pill ${relayConnected ? 'online' : ''}`}>
-            <span className="status-dot" />
-            {relayConnected ? 'Colab L4 Connected' : 'Colab L4 Standby'}
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <span className={`colab-pill ${relayConnected ? 'online' : ''}`} title={relay.message}>
+              <span className="status-dot" />
+              {relayConnected ? 'Colab L4 ON' : 'Colab L4 OFF'}
+            </span>
+            <a
+              href={colabNotebookUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="secondary"
+              style={{ padding: '7px 12px', fontSize: '12.5px', textDecoration: 'none', whiteSpace: 'nowrap' }}
+            >
+              Open Colab Worker ↗
+            </a>
+          </div>
         </div>
 
         <details className="showcase-toggle">
@@ -515,13 +559,41 @@ export default function Page() {
                 <option value="Platinum 950">Platinum 950</option>
               </select>
 
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  fontSize: '12.5px',
+                  margin: '10px 0 8px',
+                  cursor: 'pointer',
+                  userSelect: 'none',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={autoBuildOnUpload}
+                  disabled={!!busy || running}
+                  onChange={e => setAutoBuildOnUpload(e.target.checked)}
+                />
+                <span>
+                  <strong>Auto-start 3D build</strong> on Colab L4 right after upload
+                </span>
+              </label>
+
               <button
                 className="primary full"
                 disabled={(!file && !session) || !!busy || !!session?.analysis || !config?.visionConfigured || running}
                 onClick={study}
               >
                 {busy ? <span className="spinner" /> : <Icon kind="layers" />}
-                {busy ? 'Analyzing ring…' : session?.analysis ? 'Ring analyzed ✓' : 'Analyze ring & stones'}
+                {busy
+                  ? 'Starting pipeline…'
+                  : session?.analysis
+                    ? 'Ring analyzed ✓'
+                    : autoBuildOnUpload
+                      ? 'Upload & Build 3D Ring'
+                      : 'Analyze ring & stones'}
                 <span className="arrow">↗</span>
               </button>
               <p className="muted tiny">

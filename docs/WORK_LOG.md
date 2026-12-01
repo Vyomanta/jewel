@@ -311,3 +311,59 @@ their provenance or claim that their outputs meet production requirements.
 
 - Installed `@vercel/blob` in `apps/web/package.json` and upgraded `apps/web/src/lib/store.ts` with automatic dual-mode storage: uses Vercel Blob (`put`/`list`/`del` with `BLOB_READ_WRITE_TOKEN`) on Vercel serverless deployments and preserves local disk storage (`artifacts/web-lab`) on localhost.
 - Migrated `sessions`, `assets/[id]/[name]`, `colab` (including Blob-native chunk upload/assembly `jobs/chunks/<id>/<offset>.bin`), `colab/status`, `sessions/[id]/jobs`, `flux-prompt`, `flux-verify`, `semimount`, `stones`, `jobs/[id]/cad-export`, `lib/vision.ts`, and `lib/diagrams.ts` to use `store.ts` helpers — eliminating cross-Lambda `/tmp` "Session or artifact not found" errors on `https://jewel-puce-ten.vercel.app/`.
+
+
+## 2026-11-30 20:34 IST — Full Architecture & 4-Gate Diagram Image
+
+- Generated high-resolution (3840×2480 Retina PNG) end-to-end architecture diagram at `docs/JEWEL_ARCHITECTURE.png` documenting all stages, models, pass/fail thresholds, auto-retry loops, and infrastructure boundaries across Stage 1 (3-pass Gemini Vision Blueprint), Gate 1 (`FLUX.2` semi-mount + 10-pt verifier), Gate 2 (`TRELLIS.2 1024_cascade` + UV-welded topology/finger-bore gate), Gate 3 (dynamic 3D cavity seating, 3-gate bilateral symmetry, Hybrid Crown Surgery + Parametric CAD + GLSL tracer), Gate 4 (8-angle Black Velvet visual audit), Stage 6 (5-layer mm `rhino3dm` WASM `.3dm` vendor CAD bundle), and dual-mode Vercel Blob/local persistence.
+- Visual verification: inspected `docs/JEWEL_ARCHITECTURE.png` directly — verified crisp typography, zero overlapping labels, and exact alignment with current `apps/web/src/lib/` and `scripts/colab/` implementations. Documentation-only update; no runtime code or GPU runs executed.
+
+
+## 2026-11-30 21:14 IST — Closed-Loop Gate 4 Self-Healing Auto-Repair Engine (Target ≥ 9/10)
+
+- **Typed Repair Directives (`apps/web/src/lib/vision/assembly-audit.ts`, `assembly-audit.test.ts`):** Extended `AssemblyAuditSchema` with bounded `repairDirectives` (`route`: `none` | `gate3_local_repair` | `gate1_semimount_retry` | `parametric_fallback`, center scale/depth/X/Z shifts, cut/color overrides, melee scale/embed/color overrides, `metalColorHexOverride`, `refinedFluxPrompt`) and `reachedTarget` (`targetScore = 9`) plus `priorAttempts` history injection to prevent oscillation.
+- **Bounded Repair Applicator & Auto-Repair Loop (`apps/web/src/lib/reconstruction/assembly-repair.ts`, `assembly-repair.test.ts`):** Built `clampRepairDirectives()`, immutable `applyRepairDirectivesToPlacement()` (re-runs `resolveMeleeOverlaps()` + `checkAssemblyQuality()` to keep `gate3Pass` intact), and `runGate4AutoRepairLoop()` (renders → audits → repairs → re-renders up to `maxRounds = 3` until `>= 9/10`, with monotonic best-checkpoint rollback if any round drops score and clean upstream escalation for broken metal meshes).
+- **API & Pipeline Wiring (`apps/web/src/app/api/jobs/[id]/audit/route.ts`, `scripts/utilities/run_gate3_and_cad.ts`):** Migrated `/api/jobs/[id]/audit` to dual-mode `store.ts` (Vercel Blob + local disk) with optional `placedStones` auto-repair response, wired `runGate4AutoRepairLoop` into `run_gate3_and_cad.ts` (saving `08_gate4_repair_history.json` and winning checkpoint), and updated `docs/JEWEL_ARCHITECTURE.png` to show Gate 4 Self-Healing QA.
+- **Verification:** `npm run check` (`tsc --noEmit` + Vitest) verified below; live Gemini + 8-angle render loop run on a real ring is the next runtime check (0 Colab GPU units used).
+
+
+## 2026-11-30 21:34 IST — Live Closed-Loop Gate 4 Self-Healing Proof (`8/10 → 10/10` in 1 Round)
+
+- **Renderer fixes from live Run 1 (`scripts/utilities/render_8angle_sheet.mjs`, `scripts/utilities/run_gate3_and_cad.ts`):** Added `--force-metal-hex` so Gate 4 alloy color overrides clear the baked PBR albedo map instead of being silently ignored, and reduced white-diamond flat emissive washout (`0.65 → 0.28`, `envMapIntensity: 5.2`) for clearer facet definition.
+- **Live Run 2 result (`artifacts/full-4gate-run/2026-11-27/02_halo_oval_pave/`):**
+  - **Round 0:** `8/10` (`pass=false`, defect: *"Metal color in 3D render is yellowish/white gold instead of rose gold"* → emitted `route="gate3_local_repair"`, `metalHex=#e0a387`).
+  - **Round 1 (auto-repaired):** **`10/10` (`pass=true`, `reachedTarget=true`, `defects=[]`, `rolledBack=false`)** — visually verified on `07_8angle_contact_sheet.png` (warm 18K rose gold, pink center stone, seated halo & pavé) and exported `05_vendor_master.3dm` (`10.8 MB`), `.stl`, and `.zip`.
+- **Remaining limits:** `01_classic_round_solitaire` hit a transient Gemini API `503 UNAVAILABLE` spike during Run 2 (can be re-run when Gemini load clears); `02_halo_oval_pave` still reports `2` minor mirrored melee overlap pairs (`G041`/`M_G051`, `G045`/`M_G060`) in Gate 3 and physical manufacturing approval remains false.
+
+
+## 2026-11-30 21:47 IST — Strict Gate 4 Critic Live Proof (`4/10 → 10/10` + `gate3Pass=true`)
+
+- **Strict Gate 4 Critic & Gem Shader (`apps/web/src/lib/vision/assembly-audit.ts`, `scripts/utilities/render_8angle_sheet.mjs`, `scripts/utilities/run_gate3_and_cad.ts`):** Added strict Top-Down zero-gap, Macro crown-height, colored-gemstone saturation, and halo-coverage rules to Gate 4; added colored-gem `attenuationColor` + `--ring <name>` filter.
+- **Live Run on `02_halo_oval_pave` (`artifacts/full-4gate-run/2026-11-27/02_halo_oval_pave/`):**
+  - **Round 0:** Strict critic scored **`4/10`** (catching wrong metal color, washed-out pink sapphire, and melee/seating depth).
+  - **Round 1 (auto-applied):** `centerDepthShift=+10%`, `centerColor=#c81d66`, `meleeScale=1.05x`, `metalHex=#e0a387` → **`10/10` (`reachedTarget=true`, `defects=[]`)** AND Gate 3 improved to **`overlaps=0, floating=0, gate3Pass=true`** across `71/71` surface-snapped stones.
+  - Visual inspection of `07_8angle_contact_sheet.png`: vivid pink sapphire now rises cleanly between the 4 corner prongs in the Macro view with warm 18K rose gold and fuller halo melee; slight side margin remains inside the rectangular opening in Top-Down view, and physical manufacturing approval remains `false`.
+
+
+## 2026-11-30 22:10 IST — Beer-Lambert Multi-Bounce GLSL Diamond Optics & Fancy-Cut Prong Fit
+
+- **Photorealistic Gemstone Optics (`apps/web/src/lib/shaders/diamond-tracer.ts`, `scripts/utilities/render_8angle_sheet.mjs`):** Added Beer-Lambert depth absorption (`exp(-sigma * (0.28 + totalPath * 1.15))`) to the 5-bounce convex-hull GLSL diamond tracer and wired the full GLSL tracer + high-contrast jewelry light-tent HDR environment directly into `render_8angle_sheet.mjs` (replacing flat `MeshPhysicalMaterial`).
+- **Snug Fancy-Cut Prong Fit (`apps/web/src/lib/reconstruction/stone-placement.ts`):** Expanded fancy-cut center sizing (`innerRadiusX * 2.52`, `innerRadiusZ * 2.38`) and required `metalColorFidelity === 2` for `reachedTarget` in `assembly-audit.ts`.
+- **Visual verification (`artifacts/full-4gate-run/2026-11-27/02_halo_oval_pave/07_8angle_contact_sheet.png`):** Huge jump in gemstone realism — pink center stone now displays real internal facet contrast, deep rose-magenta pavilion shadows, and crisp white Fresnel flashes; white halo & pavé diamonds sparkle naturally instead of looking like matte white beads. Note: Gemini Vision scored `10/10` on Round 0 (leaving the pale gold PBR metal un-overridden on this run), confirming `color-extractor.ts` / Vision alloy detection should drive the initial rose-gold metal preset directly rather than relying solely on Gate 4 retry.
+
+
+## 2026-11-30 22:36 IST — Deterministic Rose Gold, 3D Shank Pocket Snapping & 600px Macro Gate 4 Verified
+
+- **Root-cause fixes (`apps/web/src/lib/vision/color-extractor.ts`, `apps/web/src/lib/reconstruction/stone-placement.ts`, `apps/web/src/lib/vision/assembly-audit.ts`, `scripts/utilities/run_gate3_and_cad.ts`):**
+  - Excluded off-white studio paper from metal sampling + cross-checked Vision alloy text (`02_halo_oval_pave` now deterministically selects `18K Rose Gold #e0a387` on Round 0).
+  - Added `detectShankPocketAngles()` returning `{ theta, smoothR }` so shoulder pavé diamonds seat proud (`+10%` depth) directly inside each physical 3D drilled shank hole; added 1-to-1 `usedCavities` halo cavity assignment (`overlaps=0, floating=0, gate3Pass=true` on Round 0).
+  - Upgraded Gate 4 to inspect full-resolution `600×600` Top-Down (`05_top.png`) and Crown Macro (`08_crown_closeup.png`) views + hard `gate3Pass` math veto.
+- **Verification:** `npm run check` passed (`tsc --noEmit` 0 errors, `23/23` test files, `87/87` tests). Live `02_halo_oval_pave` loop progressed `7/10 → 7/10 → 9/10` (`roundsRun=2`, `reachedTarget=true`).
+- **Honest visual audit of `05_top.png` & `08_crown_closeup.png`:** Rose gold color, Beer-Lambert pink sapphire facet fire, and shoulder pavé seating inside the drilled rose-gold holes are a dramatic leap; remaining polish is capping cumulative `centerScaleFactor` across multi-round Gate 4 repairs (Round 1 `1.20x` × Round 2 `1.25x` = `1.50x` caused `G001` to slightly overhang 4 top/bottom halo stones) and updating `latestGate3Pass` after each repair round.
+
+
+## 2026-12-01 11:56 IST — 1-Click Colab L4 ON/OFF Worker Notebook & Auto-Build Upload Flow
+
+- **1-Click ON/OFF Colab Worker (`scripts/colab/vercel_worker_cell.py`, `experiments/trellis/Jewelry_Lab_OneClick_Colab.ipynb`):** Built single-cell Colab Form UI (`#@title ⚡ JEWEL GPU WORKER — ON / OFF`, pre-configured for `L4` GPU) that on **Play (▶)** automatically verifies L4 GPU, loads `JEWEL_BRIDGE_TOKEN` + `HF_TOKEN` from Colab Secrets, mounts Google Drive, restores `env-py310-cu124.tar.gz`, syncs latest worker scripts from GitHub, announces `heartbeat` to Vercel, and polls every 3s for uploads; on **Stop (■)** cleanly posts `action: "offline"` so Vercel immediately flips to `Colab L4 OFF`.
+- **Clean Offline Action (`apps/web/src/app/api/colab/route.ts`):** Added `offline` action to `/api/colab` to immediately reset `relay-status.json` to `offline` when the Colab cell is stopped.
+- **Auto-Start Upload Flow & 1-Click Colab Link (`apps/web/src/app/page.tsx`):** Added `Open Colab Worker ↗` button next to the `Colab L4 ON / OFF` pill (opens `Jewelry_Lab_OneClick_Colab.ipynb` directly in Google Colab) and an `Auto-start 3D build on Colab L4` toggle (default ON) so uploading a ring photo automatically runs Vision analysis → queues Gate 1 FLUX.2 + Gate 2 TRELLIS.2 → opens Step 3 3D Studio upon completion.

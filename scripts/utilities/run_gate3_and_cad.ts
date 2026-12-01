@@ -31,6 +31,8 @@ import {
 } from '../../apps/web/src/lib/reconstruction/cad-exporter';
 import { gemstoneTriangles } from '../../apps/web/src/lib/assembly';
 import { auditAssembledRender } from '../../apps/web/src/lib/vision/assembly-audit';
+import { runGate4AutoRepairLoop } from '../../apps/web/src/lib/reconstruction/assembly-repair';
+import type { PlacedStone3D } from '../../apps/web/src/lib/reconstruction/stone-placement';
 
 const execFileAsync = promisify(execFile);
 const ROOT = path.resolve(process.cwd(), 'artifacts/full-4gate-run/2026-11-27');
@@ -223,7 +225,122 @@ async function processRing(name: string) {
     `floating=${placement.quality.floatingStoneIds.length}, gate3Pass=${placement.quality.gate3Pass}`,
   );
 
-  // 4. Layered 5-layer Millimeter Rhino .3dm + watertight .stl + Vendor ZIP
+  // 4. Closed-Loop Gate 4 Auto-Repair (Render 8-Angle -> Audit -> Bounded Gate 3 Repair -> Re-render until >= 9/10, max 3 rounds)
+  const buildRenderPayload = (placed: PlacedStone3D[]) =>
+    placed.map(p => {
+      const raw = gemstoneTriangles(p.cut);
+      const quat = new THREE.Quaternion();
+      const n = new THREE.Vector3(...p.normal).normalize();
+      if (n.lengthSq() > 0.5) quat.setFromUnitVectors(new THREE.Vector3(0, 1, 0), n);
+      if (p.yawRad && Math.abs(p.yawRad) > 1e-4) {
+        quat.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), p.yawRad));
+      }
+      const v = new THREE.Vector3();
+      const tris: number[] = new Array(raw.length);
+      for (let i = 0; i < raw.length; i += 3) {
+        v.set(raw[i]! * p.width, raw[i + 1]! * p.depth, raw[i + 2]! * p.length).applyQuaternion(quat);
+        tris[i] = Number((v.x + p.position[0]).toFixed(5));
+        tris[i + 1] = Number((v.y + p.position[1]).toFixed(5));
+        tris[i + 2] = Number((v.z + p.position[2]).toFixed(5));
+      }
+      return { id: p.id, color: p.color, triangles: tris };
+    });
+
+  const asmJsonPath = path.join(dir, '04_assembly_render.json');
+  const sheetPath = path.join(dir, '07_8angle_contact_sheet.png');
+  const isSingleToneGold = colors.metalTone === 'rose_gold' || colors.metalTone === 'yellow_gold';
+  let latestMacros: Buffer[] = [];
+  let latestGate3Pass = placement.quality.gate3Pass;
+
+  const repairLoop = await runGate4AutoRepairLoop({
+    initialPlaced: placement.placed,
+    initialQuality: placement.quality,
+    initialMetalHex: colors.metalHex,
+    symmetryDecision: placement.quality.symmetryDecision,
+    detectedCavityCount: placement.quality.detectedCavityCount,
+    targetScore: 9,
+    maxRounds: 3,
+    renderAssembly: async (placed, metalHex, round) => {
+      await writeFile(
+        asmJsonPath,
+        JSON.stringify({ toCanonical: frame.toCanonical.toArray(), stones: buildRenderPayload(placed) }),
+      );
+      const forceMetalHex = isSingleToneGold || metalHex.toLowerCase() !== colors.metalHex.toLowerCase();
+      await execFileAsync(
+        'node',
+        [
+          'scripts/utilities/render_8angle_sheet.mjs',
+          '--glb', glbPath,
+          '--assembly-json', asmJsonPath,
+          '--out-dir', dir,
+          '--original', origPath,
+          '--semimount', semiPath,
+          '--metal-hex', metalHex,
+          ...(forceMetalHex ? ['--force-metal-hex', 'true'] : []),
+        ],
+        { cwd: process.cwd() },
+      );
+      const bytes = await readFile(sheetPath);
+      await writeFile(path.join(dir, `07_8angle_round${round}.png`), bytes);
+      try {
+        latestMacros = await Promise.all([
+          readFile(path.join(dir, '06_views_8angle', '05_top.png')),
+          readFile(path.join(dir, '06_views_8angle', '08_crown_closeup.png')),
+        ]);
+      } catch {
+        latestMacros = [];
+      }
+      return bytes;
+    },
+    auditRender: (renderBytes, opts) =>
+      auditAssembledRender(origBytes, renderBytes, {
+        ...opts,
+        macroBuffers: latestMacros,
+        gate3Pass: latestGate3Pass,
+      }),
+  });
+
+  // Persist winning checkpoint (render sheet, placement, and full repair loop history)
+  await writeFile(sheetPath, repairLoop.bestRenderBytes);
+  await writeFile(
+    path.join(dir, '05_gate3_placement.json'),
+    JSON.stringify(
+      {
+        colors: { ...colors, metalHex: repairLoop.bestMetalHex },
+        frame: { outerRadius: frame.outerRadius, maxExtent: frame.maxExtent },
+        placed: repairLoop.bestPlaced,
+        quality: repairLoop.bestQuality,
+      },
+      null,
+      2,
+    ),
+  );
+  await writeFile(path.join(dir, '08_gate4_audit.json'), JSON.stringify(repairLoop.bestAudit, null, 2));
+  await writeFile(
+    path.join(dir, '08_gate4_repair_history.json'),
+    JSON.stringify(
+      {
+        targetScore: repairLoop.targetScore,
+        bestScore: repairLoop.bestScore,
+        bestRound: repairLoop.bestRound,
+        reachedTarget: repairLoop.reachedTarget,
+        roundsRun: repairLoop.roundsRun,
+        rolledBack: repairLoop.rolledBack,
+        escalationRoute: repairLoop.escalationRoute,
+        refinedFluxPrompt: repairLoop.refinedFluxPrompt,
+        history: repairLoop.history,
+      },
+      null,
+      2,
+    ),
+  );
+  console.log(
+    `[${name}] Gate 4 Closed-Loop: best=${repairLoop.bestScore}/10 (round ${repairLoop.bestRound}, ` +
+    `roundsRun=${repairLoop.roundsRun}, reachedTarget=${repairLoop.reachedTarget}, rolledBack=${repairLoop.rolledBack}, ` +
+    `escalation=${repairLoop.escalationRoute}) — ${repairLoop.bestAudit.summary}`,
+  );
+
+  // 5. Layered 5-layer Millimeter Rhino .3dm + watertight .stl + Vendor ZIP (exported from best checkpoint)
   const cad = await exportVendorCadPackage({
     metalGroup: parseGlbToThreeGroup(glbBytes),
     originalGlbBytes: glbBytes,
@@ -239,57 +356,35 @@ async function processRing(name: string) {
   await writeFile(path.join(dir, '05_vendor_spec.json'), JSON.stringify(cad.report, null, 2));
   console.log(`[${name}] CAD exported: 05_vendor_master.3dm (${(cad.master3dmBytes.byteLength / 1024).toFixed(0)} KB), .stl, .zip`);
 
-  // 5. Build assembly render payload (canonical PBR metal + faceted CAD gemstones) & render 8-angle Black Velvet sheet
-  const renderStones = placement.placed.map(p => {
-    const raw = gemstoneTriangles(p.cut);
-    const quat = new THREE.Quaternion();
-    const n = new THREE.Vector3(...p.normal).normalize();
-    if (n.lengthSq() > 0.5) quat.setFromUnitVectors(new THREE.Vector3(0, 1, 0), n);
-    const v = new THREE.Vector3();
-    const tris: number[] = new Array(raw.length);
-    for (let i = 0; i < raw.length; i += 3) {
-      v.set(raw[i]! * p.width, raw[i + 1]! * p.depth, raw[i + 2]! * p.length).applyQuaternion(quat);
-      tris[i] = Number((v.x + p.position[0]).toFixed(5));
-      tris[i + 1] = Number((v.y + p.position[1]).toFixed(5));
-      tris[i + 2] = Number((v.z + p.position[2]).toFixed(5));
-    }
-    return { id: p.id, color: p.color, triangles: tris };
-  });
-  const asmJsonPath = path.join(dir, '04_assembly_render.json');
-  await writeFile(asmJsonPath, JSON.stringify({ toCanonical: frame.toCanonical.toArray(), stones: renderStones }));
-
-  await execFileAsync('node', [
-    'scripts/utilities/render_8angle_sheet.mjs',
-    '--glb', glbPath,
-    '--assembly-json', asmJsonPath,
-    '--out-dir', dir,
-    '--original', origPath,
-    '--semimount', semiPath,
-    '--metal-hex', colors.metalHex,
-  ], { cwd: process.cwd() });
-  const sheetPath = path.join(dir, '07_8angle_contact_sheet.png');
-
-  // 6. Gate 4 Automated Post-Assembly Vision Audit
-  const sheetBytes = await readFile(sheetPath);
-  const gate4 = await auditAssembledRender(origBytes, sheetBytes);
-  await writeFile(path.join(dir, '08_gate4_audit.json'), JSON.stringify(gate4, null, 2));
-  console.log(`[${name}] Gate 4 visual audit: ${gate4.totalScore}/10 pass=${gate4.pass} — ${gate4.summary}`);
-
   return {
     ring: name,
     targetMetal,
-    metalHex: colors.metalHex,
+    metalHex: repairLoop.bestMetalHex,
     stonesDetected: analysis.stones.length,
-    gate3: placement.quality,
+    gate3: repairLoop.bestQuality,
     cadLayers: 5,
-    gate4: { score: gate4.totalScore, pass: gate4.pass, defects: gate4.defects, summary: gate4.summary },
+    gate4: {
+      score: repairLoop.bestScore,
+      targetScore: repairLoop.targetScore,
+      reachedTarget: repairLoop.reachedTarget,
+      roundsRun: repairLoop.roundsRun,
+      rolledBack: repairLoop.rolledBack,
+      escalationRoute: repairLoop.escalationRoute,
+      pass: repairLoop.bestAudit.pass,
+      defects: repairLoop.bestAudit.defects,
+      summary: repairLoop.bestAudit.summary,
+    },
   };
 }
 
 async function main() {
   await loadEnvLocal();
+  const ringFilter = process.argv.includes('--ring')
+    ? process.argv[process.argv.indexOf('--ring') + 1]
+    : null;
+  const targets = ringFilter ? RINGS.filter(r => r === ringFilter) : RINGS;
   const summary = [];
-  for (const ring of RINGS) {
+  for (const ring of targets) {
     const res = await processRing(ring);
     if (res) summary.push(res);
   }

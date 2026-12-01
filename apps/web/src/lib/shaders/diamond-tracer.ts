@@ -69,10 +69,12 @@ vec3 traceDiamond(vec3 ro, vec3 rd, float ior) {
   vec3 ray = refract(rd, nN, 1.0 / ior);
   vec3 pos = hit;
   vec3 transmitted = vec3(0.0);
+  float totalPath = 0.0;
   for (int b = 0; b < 5; b++) {
     float eN, eF; vec3 enN, enF;
     vec3 o = pos + ray * 0.0015;
     if (!intersectHull(o, ray, eN, enN, eF, enF)) break;
+    totalPath += max(eF, 0.0);
     vec3 exitPos = o + ray * eF;
     vec3 outN = enF;
     vec3 exitRay = refract(ray, -outN, ior);
@@ -85,10 +87,12 @@ vec3 traceDiamond(vec3 ro, vec3 rd, float ior) {
     if (b == 4) transmitted = grayEnv(ray);
   }
   float f = schlick(rd, nN, ior);
-  // Subtle internal light-tent bounce prevents colored diamonds (e.g. canary yellow)
-  // from turning muddy olive in deep TIR shadow facets.
-  vec3 body = max(transmitted, vec3(0.32)) * uTint;
-  return mix(body, reflected, f * 0.72);
+  // Beer-Lambert depth absorption: longer internal bounce paths deepen gem saturation
+  // while short shallow facets flash crisp bright highlights (realistic pink/ruby/sapphire fire).
+  vec3 sigma = max(vec3(0.0), -log(max(uTint, vec3(0.04))));
+  vec3 absorb = exp(-sigma * (0.45 + totalPath * 1.15));
+  vec3 body = max(transmitted, vec3(0.24)) * mix(uTint, absorb, 0.72);
+  return mix(body, reflected, f * 0.80);
 }
 
 vec3 traceDiamondHDR(vec3 ro, vec3 rd) {

@@ -1,7 +1,33 @@
 import { GoogleGenAI } from '@google/genai';
 import sharp from 'sharp';
 import { z } from 'zod';
+import { StoneCutSchema } from '../lab-schema';
 import { requestVision } from '../vision-request';
+
+export const RepairRouteSchema = z.enum([
+  'none',
+  'gate3_local_repair',
+  'gate1_semimount_retry',
+  'parametric_fallback',
+]);
+
+export const AssemblyRepairDirectivesSchema = z.object({
+  route: RepairRouteSchema,
+  centerScaleFactor: z.number().min(0.75).max(1.35),
+  centerDepthOffsetFactor: z.number().min(-0.35).max(0.35),
+  centerShiftXFactor: z.number().min(-0.25).max(0.25),
+  centerShiftZFactor: z.number().min(-0.25).max(0.25),
+  centerColorHex: z.string().max(16).nullable(),
+  centerCutOverride: StoneCutSchema.nullable(),
+  meleeScaleFactor: z.number().min(0.75).max(1.30),
+  meleeEmbedOffsetFactor: z.number().min(-0.30).max(0.30),
+  meleeColorHex: z.string().max(16).nullable(),
+  metalColorHexOverride: z.string().max(16).nullable(),
+  refinedFluxPrompt: z.string().max(1400).nullable(),
+  rationale: z.string().min(4).max(320),
+});
+
+export type AssemblyRepairDirectives = z.infer<typeof AssemblyRepairDirectivesSchema>;
 
 export const AssemblyAuditSchema = z.object({
   overallSilhouetteMatch: z.number().int().min(0).max(2),
@@ -11,6 +37,7 @@ export const AssemblyAuditSchema = z.object({
   visualRealismAndPolish: z.number().int().min(0).max(2),
   defects: z.array(z.string().max(240)).max(10),
   summary: z.string().min(10).max(400),
+  repairDirectives: AssemblyRepairDirectivesSchema.nullable(),
 });
 
 export type AssemblyAuditRaw = z.infer<typeof AssemblyAuditSchema>;
@@ -18,6 +45,8 @@ export type AssemblyAuditRaw = z.infer<typeof AssemblyAuditSchema>;
 export type AssemblyAuditResult = AssemblyAuditRaw & {
   totalScore: number;
   pass: boolean;
+  reachedTarget: boolean;
+  targetScore: number;
   usage: {
     model: string;
     totalTokenCount: number | null;
@@ -25,19 +54,36 @@ export type AssemblyAuditResult = AssemblyAuditRaw & {
   };
 };
 
-export function evaluateAssemblyAuditScore(raw: AssemblyAuditRaw): { totalScore: number; pass: boolean } {
-  const totalScore =
+export type PriorRepairAttemptSummary = {
+  round: number;
+  score: number;
+  defects: string[];
+  appliedChanges: string[];
+};
+
+export function evaluateAssemblyAuditScore(
+  raw: AssemblyAuditRaw,
+  targetScore = 9,
+  options?: { gate3Pass?: boolean | undefined },
+): { totalScore: number; pass: boolean; reachedTarget: boolean } {
+  const gate3Failed = options?.gate3Pass === false;
+  const placementScore = gate3Failed ? Math.min(1, raw.diamondPlacementAccuracy) : raw.diamondPlacementAccuracy;
+  let totalScore =
     raw.overallSilhouetteMatch +
-    raw.diamondPlacementAccuracy +
+    placementScore +
     raw.metalColorFidelity +
     raw.settingAndProngIntegrity +
     raw.visualRealismAndPolish;
+  // Hard programmatic veto: never allow >= 8/10 if Gate 3 geometry checks (overlaps/floating) failed
+  if (gate3Failed) totalScore = Math.min(7, totalScore);
   const pass =
+    !gate3Failed &&
     totalScore >= 8 &&
-    raw.diamondPlacementAccuracy >= 1 &&
+    placementScore >= 1 &&
     raw.settingAndProngIntegrity >= 1 &&
     raw.metalColorFidelity >= 1;
-  return { totalScore, pass };
+  const reachedTarget = totalScore >= targetScore && pass && raw.metalColorFidelity === 2;
+  return { totalScore, pass, reachedTarget };
 }
 
 function compatibleSchema(value: unknown): unknown {
@@ -54,22 +100,31 @@ function compatibleSchema(value: unknown): unknown {
 }
 
 /**
- * Gate 4 Automated Post-Assembly Visual Verification:
+ * Gate 4 Automated Post-Assembly Visual Verification & Self-Healing Critic:
  * Compares the original user photograph (Image 1) against the headless multi-angle
- * 3D assembly render (Image 2) before releasing the final 3D / .3dm package.
+ * 3D assembly render (Image 2). When score < targetScore (default 9/10), returns
+ * structured, bounded `repairDirectives` so Gate 3 can auto-repair and re-render.
  */
 export async function auditAssembledRender(
   originalPhotoBuffer: Buffer,
   renderedSheetBuffer: Buffer,
+  options?: {
+    targetScore?: number;
+    priorAttempts?: PriorRepairAttemptSummary[];
+    currentMetalHex?: string;
+    macroBuffers?: Buffer[];
+    gate3Pass?: boolean;
+  },
 ): Promise<AssemblyAuditResult> {
   if (!process.env.GEMINI_API_KEY) {
     throw new Error('GEMINI_API_KEY is required for Gate 4 assembly visual audit.');
   }
+  const targetScore = Math.max(8, Math.min(10, options?.targetScore ?? 9));
   const primaryModel = process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash';
   const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim() || '';
   const hasFallbackModel = Boolean(fallbackModel && fallbackModel !== primaryModel);
 
-  const [origJpeg, renderJpeg] = await Promise.all([
+  const [origJpeg, renderJpeg, ...macroJpegs] = await Promise.all([
     sharp(originalPhotoBuffer, { limitInputPixels: 25_000_000 })
       .resize(768, 768, { fit: 'inside', withoutEnlargement: true })
       .jpeg({ quality: 88 })
@@ -78,17 +133,50 @@ export async function auditAssembledRender(
       .resize(1280, 1280, { fit: 'inside', withoutEnlargement: true })
       .jpeg({ quality: 88 })
       .toBuffer(),
+    ...(options?.macroBuffers ?? []).slice(0, 2).map(buf =>
+      sharp(buf, { limitInputPixels: 25_000_000 })
+        .resize(600, 600, { fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: 90 })
+        .toBuffer(),
+    ),
   ]);
 
+  const priorContext =
+    options?.priorAttempts && options.priorAttempts.length > 0
+      ? [
+          '',
+          'Previous auto-repair attempts already executed (do NOT repeat identical changes that failed to improve the score):',
+          ...options.priorAttempts.map(
+            a =>
+              `- Round ${a.round} (score ${a.score}/10): changes=[${a.appliedChanges.join('; ') || 'none'}]; remaining defects=[${a.defects.join('; ')}]`,
+          ),
+        ]
+      : [];
+
   const instruction = [
-    'You are a strict jewelry CAD quality auditor comparing Image 1 (original customer ring photograph) against Image 2 (multi-angle 3D reconstructed ring with seated CAD gemstones).',
-    'Score each of the 5 criteria strictly as 0 (failed), 1 (minor flaw), or 2 (accurate/clean):',
+    'You are a strict jewelry CAD quality auditor and auto-repair controller comparing Image 1 (original customer ring photograph) against Image 2 (multi-angle 3D reconstructed ring with seated CAD gemstones).',
+    'Score each of the 5 criteria STRICTLY as 0 (failed), 1 (minor/moderate flaw), or 2 (truly clean & accurate — NEVER award 2 if a visible flaw exists):',
     '1. overallSilhouetteMatch (0..2): Does the 3D ring shape, head geometry, halo, and shank silhouette match Image 1?',
-    '2. diamondPlacementAccuracy (0..2): Are center, halo, and shoulder diamonds cleanly seated inside their prongs/seats with zero floating or wildly misaligned stones?',
+    '2. diamondPlacementAccuracy (0..2): Inspect the TOP-DOWN and MACRO closeup tiles carefully! Award 2 ONLY if the center stone fills its basket snugly with ZERO visible gap to the prongs, sits at the right height gripping the prong tips (not recessed below them), and halo/shoulder melee stones fill the rim tightly. If there is ANY visible gap around the center stone, or the center stone sits too low/recessed, or halo stones look too small with excess bare rim, you MUST score <= 1.',
     '3. metalColorFidelity (0..2): Does the 3D metal color (white/yellow/rose gold or two-tone) match Image 1?',
     '4. settingAndProngIntegrity (0..2): Are prongs, halo rims, shank, and the open inner finger hole intact and clean?',
-    '5. visualRealismAndPolish (0..2): Do the gemstones and polished metal look clean, faceted, and presentation-ready?',
+    '5. visualRealismAndPolish (0..2): Compare colored gemstone saturation (e.g. deep pink sapphire vs pale/washed-out pink) and diamond facet crispness against Image 1. If a colored center stone looks noticeably paler or flatter than Image 1, you MUST score <= 1.',
     'List any concrete visual defects in `defects` and write a concise 1-2 sentence `summary`.',
+    '',
+    `CLOSED-LOOP AUTO-REPAIR DIRECTIVES (target score >= ${targetScore}/10):`,
+    `- If total score >= ${targetScore}, set \`repairDirectives\` to null.`,
+    `- If total score < ${targetScore}, populate \`repairDirectives\` with precise, bounded fixes:`,
+    '  * Choose `route="gate3_local_repair"` when defects can be fixed by adjusting gemstone size, seating depth, X/Z centering, cut, gemstone color, melee size/embed, or metal alloy color.',
+    '  * Choose `route="gate1_semimount_retry"` ONLY if the underlying 3D metal mesh itself is severely deformed (missing prongs, broken shank, filled finger hole) and provide a positive `refinedFluxPrompt`.',
+    '  * Choose `route="parametric_fallback"` ONLY if the neural metal geometry cannot match a clean geometric ring design.',
+    '  * Neutral defaults when a lever does not need changing: `centerScaleFactor=1.0`, `centerDepthOffsetFactor=0.0`, `centerShiftXFactor=0.0`, `centerShiftZFactor=0.0`, `meleeScaleFactor=1.0`, `meleeEmbedOffsetFactor=0.0`, color/cut/prompt overrides=`null`.',
+    '  * If Top-Down shows a visible gap around the center stone inside the prongs: set `centerScaleFactor` to `1.18..1.30` so it grips the 4 prongs snugly.',
+    '  * If Macro/Profile shows the center stone sitting recessed below prong tips: set `centerDepthOffsetFactor` to `+0.15..+0.28` to lift it up into the prongs (or `-0.12` if floating too high).',
+    '  * If Halo/Pavé stones look too small relative to the metal rim: set `meleeScaleFactor` to `1.12..1.25`.',
+    '  * If a colored center stone looks too pale/washed-out vs Image 1: set `centerColorHex` to a deep, saturated jewel hex (e.g. `#c81d66` for vivid pink sapphire, `#1248a8` for royal blue sapphire, `#0d7a46` for emerald).',
+    '  * Use metal hexes like `#e0a387` (rose gold), `#e6c278` (yellow gold), `#e4e8ee` (white gold/platinum).',
+    ...(options?.currentMetalHex ? [`Current 3D render metal hex: ${options.currentMetalHex}`] : []),
+    ...priorContext,
   ].join('\n');
 
   const ai = new GoogleGenAI({
@@ -110,6 +198,7 @@ export async function auditAssembledRender(
               { text: instruction },
               { inlineData: { mimeType: 'image/jpeg', data: origJpeg.toString('base64') } },
               { inlineData: { mimeType: 'image/jpeg', data: renderJpeg.toString('base64') } },
+              ...macroJpegs.map(m => ({ inlineData: { mimeType: 'image/jpeg', data: m.toString('base64') } })),
             ],
           },
         ],
@@ -129,11 +218,15 @@ export async function auditAssembledRender(
     throw new Error('Gate 4 Vision auditor returned an empty response.');
   }
   const parsed = AssemblyAuditSchema.parse(JSON.parse(response.text));
-  const { totalScore, pass } = evaluateAssemblyAuditScore(parsed);
+  const { totalScore, pass, reachedTarget } = evaluateAssemblyAuditScore(parsed, targetScore, {
+    gate3Pass: options?.gate3Pass,
+  });
   return {
     ...parsed,
     totalScore,
     pass,
+    reachedTarget,
+    targetScore,
     usage: {
       model: usedModel,
       totalTokenCount: response.usageMetadata?.totalTokenCount ?? null,
