@@ -66,20 +66,35 @@ if not Path("/content/drive/MyDrive").exists():
 print("[DRIVE] Google Drive mounted.")
 
 # 3. Restore cached TRELLIS.2 L4 environment from Drive (once per fresh runtime)
-ENV_DIR = Path("/content/jewel-trellis2-env")
+ENV_ROOT = Path("/content/jewel-trellis2-env")
 TAR_PATH = Path("/content/drive/MyDrive/Jewel_Trellis2_Cache/env-py310-cu124.tar.gz")
-if not (ENV_DIR / "bin/python").exists():
+
+def find_env_dir(root: Path):
+    for name in ("python", "python3"):
+        direct = root / "bin" / name
+        if direct.exists():
+            return root, direct
+    if root.exists():
+        for cand in sorted(root.glob("**/bin/python*")):
+            if cand.name in ("python", "python3") and cand.is_file():
+                return cand.parent.parent, cand
+    return None, None
+
+ENV_DIR, PY_BIN = find_env_dir(ENV_ROOT)
+if not PY_BIN:
     assert TAR_PATH.exists(), f"Cached env not found at {TAR_PATH}. Run initial setup once to build Drive cache."
     print("[ENV] Restoring cached TRELLIS.2 L4 environment from Drive (~2 min, once per runtime)...")
     try:
         post_api({"action": "heartbeat", "stage": "Restoring cached TRELLIS.2 L4 env from Drive (~2 min)..."}, timeout=20)
     except Exception:
         pass
-    ENV_DIR.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["tar", "-xzf", str(TAR_PATH), "-C", str(ENV_DIR)], check=True)
-    print("[ENV] TRELLIS.2 environment ready!")
+    ENV_ROOT.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["tar", "-xzf", str(TAR_PATH), "-C", str(ENV_ROOT)], check=True)
+    ENV_DIR, PY_BIN = find_env_dir(ENV_ROOT)
+    assert PY_BIN, f"Restored archive in {ENV_ROOT} but could not find bin/python inside it."
+    print(f"[ENV] TRELLIS.2 environment ready at {ENV_DIR}!")
 else:
-    print("[ENV] Cached TRELLIS.2 environment already active.")
+    print(f"[ENV] Cached TRELLIS.2 environment already active at {ENV_DIR}.")
 
 # 4. Sync latest worker scripts + TRELLIS.2 repo
 if not Path("/content/TRELLIS.2").exists():
@@ -127,7 +142,7 @@ try:
 
             post_api({"action": "progress", "jobId": job_id, "leaseId": lease_id, "stage": "Running FLUX.2 semi-mount + TRELLIS.2 1024 on Colab L4..."})
             proc = subprocess.run(
-                [str(ENV_DIR / "bin/python"), str(TOOLS_DIR / "trellis2_worker.py"), str(work)],
+                [str(PY_BIN), str(TOOLS_DIR / "trellis2_worker.py"), str(work)],
                 capture_output=True, text=True, env=env,
             )
             if proc.returncode != 0:
