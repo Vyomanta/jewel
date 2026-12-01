@@ -367,3 +367,12 @@ their provenance or claim that their outputs meet production requirements.
 - **1-Click ON/OFF Colab Worker (`scripts/colab/vercel_worker_cell.py`, `experiments/trellis/Jewelry_Lab_OneClick_Colab.ipynb`):** Built single-cell Colab Form UI (`#@title ⚡ JEWEL GPU WORKER — ON / OFF`, pre-configured for `L4` GPU) that on **Play (▶)** automatically verifies L4 GPU, loads `JEWEL_BRIDGE_TOKEN` + `HF_TOKEN` from Colab Secrets, mounts Google Drive, restores `env-py310-cu124.tar.gz`, syncs latest worker scripts from GitHub, announces `heartbeat` to Vercel, and polls every 3s for uploads; on **Stop (■)** cleanly posts `action: "offline"` so Vercel immediately flips to `Colab L4 OFF`.
 - **Clean Offline Action (`apps/web/src/app/api/colab/route.ts`):** Added `offline` action to `/api/colab` to immediately reset `relay-status.json` to `offline` when the Colab cell is stopped.
 - **Auto-Start Upload Flow & 1-Click Colab Link (`apps/web/src/app/page.tsx`):** Added `Open Colab Worker ↗` button next to the `Colab L4 ON / OFF` pill (opens `Jewelry_Lab_OneClick_Colab.ipynb` directly in Google Colab) and an `Auto-start 3D build on Colab L4` toggle (default ON) so uploading a ring photo automatically runs Vision analysis → queues Gate 1 FLUX.2 + Gate 2 TRELLIS.2 → opens Step 3 3D Studio upon completion.
+
+
+## 2026-12-01 12:27 IST — Low-Ops Vercel Blob Optimization & Suspended-Store Graceful Fallback
+
+- **Root cause:** Free Vercel Blob Hobby tier caps Advanced Operations (`put`/`list`) at 2,000/month; 3–4s Colab polling called `put('relay-status.json')` + `list()` on every read/poll, suspending the Blob store.
+- **Fixes (`apps/web/src/lib/store.ts`, `apps/web/src/app/api/colab/route.ts`, `status/route.ts`, `scripts/colab/vercel_worker_cell.py`, `experiments/trellis/Jewelry_Lab_OneClick_Colab.ipynb`):**
+  - Cached public Blob origin URL in `store.ts` so `readStoreFile()` and `hasStoreFile()` fetch directly (Simple Op) instead of calling `list()` (Advanced Op), and added automatic `/tmp` disk fallback when Vercel Blob reports `suspended` or `quota` errors so uploads never hard-crash.
+  - Throttled `relay-status.json` writes in `/api/colab` to state transitions or ≥ 30s intervals, widened `/api/colab/status` freshness window to `95s`, and raised default Colab idle poll interval to `8s` (`POLL_SECONDS = 8`).
+- **Verification:** `npm run check` passed (`tsc --noEmit` 0 errors, `23/23` test files, `87/87` tests); pushed to `origin/main` to trigger Vercel deploy.

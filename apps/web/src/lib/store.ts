@@ -9,7 +9,13 @@ import {SessionId} from './lab-schema';
 // When BLOB_READ_WRITE_TOKEN is set (Vercel), all sessions, jobs, and binary artifacts persist in Vercel Blob.
 // Otherwise (local dev), everything writes to local disk under ARTIFACT_ROOT / artifacts/web-lab.
 export const root=path.resolve(/* turbopackIgnore: true */ process.env.ARTIFACT_ROOT??(process.env.VERCEL?'/tmp/jewel-web-lab':path.join(process.cwd(),'../../artifacts/web-lab')));
-export const useBlobStorage=()=>Boolean(process.env.BLOB_READ_WRITE_TOKEN?.trim());
+let blobSuspended=false;
+let cachedBlobOrigin:string|null=null;
+function isBlobUnavailable(err:unknown):boolean{
+  const msg=err instanceof Error?err.message:String(err??'');
+  return /suspended|quota|store.*not.*active|blob.*disabled/i.test(msg);
+}
+export const useBlobStorage=()=>Boolean(!blobSuspended&&process.env.BLOB_READ_WRITE_TOKEN?.trim());
 export const hash=(data:Buffer|string)=>createHash('sha256').update(data).digest('hex');
 export function sessionDir(id:string){SessionId.parse(id);return path.join(root,'sessions',id);}
 export function jobPath(id:string){SessionId.parse(id);return path.join(root,'jobs',`${id}.json`);}
@@ -38,15 +44,21 @@ function normKey(relKey:string):string{
 export async function writeStoreFile(relKey:string,data:Buffer|Uint8Array|string,contentType?:string):Promise<void>{
   const key=normKey(relKey);
   if(useBlobStorage()){
-    const body=typeof data==='string'?data:Buffer.from(data);
-    await put(key,body,{
-      access:'public',
-      addRandomSuffix:false,
-      allowOverwrite:true,
-      cacheControlMaxAge:0,
-      contentType:contentType??guessContentType(key),
-    });
-    return;
+    try{
+      const body=typeof data==='string'?data:Buffer.from(data);
+      const res=await put(key,body,{
+        access:'public',
+        addRandomSuffix:false,
+        allowOverwrite:true,
+        cacheControlMaxAge:0,
+        contentType:contentType??guessContentType(key),
+      });
+      if(!cachedBlobOrigin&&res.url)cachedBlobOrigin=new URL(res.url).origin;
+      return;
+    }catch(e){
+      if(isBlobUnavailable(e)){blobSuspended=true;console.warn('[store] Vercel Blob unavailable/suspended — falling back to local /tmp storage.');}
+      else throw e;
+    }
   }
   const full=path.join(root,key);
   await mkdir(path.dirname(full),{recursive:true});
@@ -56,13 +68,24 @@ export async function writeStoreFile(relKey:string,data:Buffer|Uint8Array|string
 export async function readStoreFile(relKey:string):Promise<Buffer>{
   const key=normKey(relKey);
   if(useBlobStorage()){
-    const {blobs}=await list({prefix:key,limit:10});
-    const exact=blobs.find(b=>b.pathname===key);
-    if(!exact)throw Object.assign(new Error(`Artifact not found: ${key}`),{code:'ENOENT'});
-    const sep=exact.url.includes('?')?'&':'?';
-    const res=await fetch(`${exact.url}${sep}cb=${Date.now()}`,{cache:'no-store'});
-    if(!res.ok)throw Object.assign(new Error(`Artifact fetch failed (${res.status}): ${key}`),{code:'ENOENT'});
-    return Buffer.from(await res.arrayBuffer());
+    try{
+      if(cachedBlobOrigin){
+        const direct=await fetch(`${cachedBlobOrigin}/${key}?cb=${Date.now()}`,{cache:'no-store'});
+        if(direct.ok)return Buffer.from(await direct.arrayBuffer());
+        if(direct.status===404)throw Object.assign(new Error(`Artifact not found: ${key}`),{code:'ENOENT'});
+      }
+      const {blobs}=await list({prefix:key,limit:10});
+      const exact=blobs.find(b=>b.pathname===key);
+      if(!exact)throw Object.assign(new Error(`Artifact not found: ${key}`),{code:'ENOENT'});
+      if(!cachedBlobOrigin&&exact.url)cachedBlobOrigin=new URL(exact.url).origin;
+      const sep=exact.url.includes('?')?'&':'?';
+      const res=await fetch(`${exact.url}${sep}cb=${Date.now()}`,{cache:'no-store'});
+      if(!res.ok)throw Object.assign(new Error(`Artifact fetch failed (${res.status}): ${key}`),{code:'ENOENT'});
+      return Buffer.from(await res.arrayBuffer());
+    }catch(e){
+      if(isBlobUnavailable(e)){blobSuspended=true;console.warn('[store] Vercel Blob unavailable/suspended — falling back to local /tmp storage.');}
+      else throw e;
+    }
   }
   return readFile(path.join(root,key));
 }
@@ -70,8 +93,19 @@ export async function readStoreFile(relKey:string):Promise<Buffer>{
 export async function hasStoreFile(relKey:string):Promise<boolean>{
   const key=normKey(relKey);
   if(useBlobStorage()){
-    const {blobs}=await list({prefix:key,limit:5});
-    return blobs.some(b=>b.pathname===key);
+    try{
+      if(cachedBlobOrigin){
+        const head=await fetch(`${cachedBlobOrigin}/${key}?cb=${Date.now()}`,{method:'HEAD',cache:'no-store'});
+        return head.ok;
+      }
+      const {blobs}=await list({prefix:key,limit:5});
+      const found=blobs.find(b=>b.pathname===key);
+      if(found&&!cachedBlobOrigin&&found.url)cachedBlobOrigin=new URL(found.url).origin;
+      return Boolean(found);
+    }catch(e){
+      if(isBlobUnavailable(e)){blobSuspended=true;}
+      else throw e;
+    }
   }
   try{await stat(path.join(root,key));return true;}catch{return false;}
 }
@@ -79,14 +113,22 @@ export async function hasStoreFile(relKey:string):Promise<boolean>{
 export async function listStoreFiles(prefix:string):Promise<string[]>{
   const key=normKey(prefix);
   if(useBlobStorage()){
-    const out:string[]=[];
-    let cursor:string|undefined;
-    do{
-      const res=await list({prefix:key,limit:200,...(cursor?{cursor}:{})});
-      for(const b of res.blobs)out.push(b.pathname);
-      cursor=res.hasMore?res.cursor:undefined;
-    }while(cursor);
-    return out;
+    try{
+      const out:string[]=[];
+      let cursor:string|undefined;
+      do{
+        const res=await list({prefix:key,limit:200,...(cursor?{cursor}:{})});
+        for(const b of res.blobs){
+          if(!cachedBlobOrigin&&b.url)cachedBlobOrigin=new URL(b.url).origin;
+          out.push(b.pathname);
+        }
+        cursor=res.hasMore?res.cursor:undefined;
+      }while(cursor);
+      return out;
+    }catch(e){
+      if(isBlobUnavailable(e)){blobSuspended=true;}
+      else throw e;
+    }
   }
   const dir=path.join(root,key);
   try{
@@ -98,10 +140,15 @@ export async function listStoreFiles(prefix:string):Promise<string[]>{
 export async function deleteStoreFile(relKey:string):Promise<void>{
   const key=normKey(relKey);
   if(useBlobStorage()){
-    const {blobs}=await list({prefix:key,limit:10});
-    const exact=blobs.find(b=>b.pathname===key);
-    if(exact)await del(exact.url);
-    return;
+    try{
+      const {blobs}=await list({prefix:key,limit:10});
+      const exact=blobs.find(b=>b.pathname===key);
+      if(exact)await del(exact.url);
+      return;
+    }catch(e){
+      if(isBlobUnavailable(e)){blobSuspended=true;}
+      else throw e;
+    }
   }
   await unlink(path.join(root,key)).catch(()=>{});
 }

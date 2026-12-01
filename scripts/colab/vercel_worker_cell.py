@@ -1,6 +1,6 @@
 #@title ⚡ JEWEL GPU WORKER — Click ▶ (ON) to Connect, ■ (OFF) to Stop { display-mode: "form" }
 VERCEL_URL = "https://jewel-puce-ten.vercel.app" #@param {type:"string"}
-POLL_SECONDS = 3 #@param {type:"integer"}
+POLL_SECONDS = 8 #@param {type:"integer"}
 
 """
 Jewel 1-Click ON/OFF Colab L4 Worker:
