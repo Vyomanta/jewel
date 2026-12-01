@@ -123,11 +123,208 @@ export async function analyze(session: LabSession) {
   if (!text) throw new Error('Gemini returned no structured analysis.');
   await writeSessionFile(session.id, 'vision-response.json', text, 'application/json');
 
+function clampNum(v: unknown, min: number, max: number, fallback: number): number {
+  const n = typeof v === 'number' && Number.isFinite(v) ? v : Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function clampDim(v: unknown): number | null {
+  if (v === null || v === undefined) return null;
+  const n = typeof v === 'number' ? v : Number(v);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.min(300, n);
+}
+
+function clampBox(raw: unknown): [number, number, number, number] | null {
+  if (!Array.isArray(raw) || raw.length < 4) return null;
+  let y0 = clampNum(raw[0], 0, 1000, 0);
+  let x0 = clampNum(raw[1], 0, 1000, 0);
+  let y1 = clampNum(raw[2], 0, 1000, 1000);
+  let x1 = clampNum(raw[3], 0, 1000, 1000);
+  if (y0 > y1) [y0, y1] = [y1, y0];
+  if (x0 > x1) [x0, x1] = [x1, x0];
+  if (y1 - y0 < 1) y1 = Math.min(1000, y0 + 2);
+  if (x1 - x0 < 1) x1 = Math.min(1000, x0 + 2);
+  if (y0 >= y1 || x0 >= x1) return null;
+  return [y0, x0, y1, x1];
+}
+
+function clampPoints(raw: unknown, maxLen = 40): Array<[number, number]> {
+  if (!Array.isArray(raw)) return [];
+  const out: Array<[number, number]> = [];
+  for (const pt of raw) {
+    if (!Array.isArray(pt) || pt.length < 2) continue;
+    out.push([clampNum(pt[0], 0, 1000, 0), clampNum(pt[1], 0, 1000, 0)]);
+    if (out.length >= maxLen) break;
+  }
+  return out;
+}
+
+function clampStr(v: unknown, maxLen: number, fallback = ''): string {
+  const s = typeof v === 'string' ? v.trim() : fallback;
+  return s.length > maxLen ? s.slice(0, maxLen) : s;
+}
+
+/**
+ * Normalize minor Gemini structured-output boundary quirks (e.g. 0mm dimensions,
+ * out-of-range coordinates, slightly over-long text, >40 contour points, or
+ * duplicate component IDs) before strict Zod validation.
+ */
+function sanitizeRawAnalysis(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object') return raw;
+  const obj = { ...(raw as Record<string, unknown>) };
+  const seenIds = new Set<string>();
+  const uniqueId = (rawId: unknown, prefix: string, idx: number): string => {
+    let base = clampStr(rawId, 32, `${prefix}${String(idx + 1).padStart(3, '0')}`) || `${prefix}${idx + 1}`;
+    let candidate = base;
+    let suffix = 2;
+    while (seenIds.has(candidate)) {
+      candidate = `${base.slice(0, 32)}_${suffix++}`;
+    }
+    seenIds.add(candidate);
+    return candidate;
+  };
+
+  obj.title = clampStr(obj.title, 160, 'Jewelry item');
+  obj.summary = clampStr(obj.summary, 1000, '');
+  if (obj.quality && typeof obj.quality === 'object') {
+    const q = obj.quality as Record<string, unknown>;
+    obj.quality = {
+      suitable: Boolean(q.suitable ?? true),
+      reasons: Array.isArray(q.reasons) ? q.reasons.slice(0, 12).map(r => clampStr(r, 300)) : [],
+    };
+  }
+  if (obj.photoContext && typeof obj.photoContext === 'object') {
+    const pc = obj.photoContext as Record<string, unknown>;
+    obj.photoContext = {
+      ringBox: pc.ringBox ? clampBox(pc.ringBox) : null,
+      onHand: Boolean(pc.onHand),
+      hasWatermark: Boolean(pc.hasWatermark),
+      clutteredBackground: Boolean(pc.clutteredBackground),
+    };
+  }
+  if (obj.symmetry && typeof obj.symmetry === 'object') {
+    const sym = obj.symmetry as Record<string, unknown>;
+    obj.symmetry = {
+      isBilaterallySymmetric: Boolean(sym.isBilaterallySymmetric),
+      confidence: clampNum(sym.confidence, 0, 1, 0.5),
+      occludedSide: ['left', 'right', 'back', 'none'].includes(String(sym.occludedSide)) ? sym.occludedSide : 'none',
+      reason: clampStr(sym.reason, 240, ''),
+    };
+  }
+  if (obj.ring && typeof obj.ring === 'object') {
+    const r = obj.ring as Record<string, unknown>;
+    obj.ring = {
+      ...r,
+      bandWidthMm: clampDim(r.bandWidthMm),
+      bandThicknessMm: clampDim(r.bandThicknessMm),
+      profile: clampStr(r.profile, 120, 'unknown'),
+      prongCount: Math.round(clampNum(r.prongCount, 0, 24, 0)),
+    };
+  }
+  if (Array.isArray(obj.stones)) {
+    obj.stones = obj.stones
+      .slice(0, 300)
+      .map((s, idx) => {
+        if (!s || typeof s !== 'object') return null;
+        const st = s as Record<string, unknown>;
+        const box = clampBox(st.box);
+        if (!box) return null;
+        const dims = (st.dimensionsMm && typeof st.dimensionsMm === 'object' ? st.dimensionsMm : {}) as Record<string, unknown>;
+        return {
+          ...st,
+          id: uniqueId(st.id, 'G', idx),
+          label: clampStr(st.label, 120, `Stone ${idx + 1}`),
+          box,
+          contour: clampPoints(st.contour, 40),
+          dimensionsMm: {
+            length: clampDim(dims.length),
+            width: clampDim(dims.width),
+            depth: clampDim(dims.depth),
+          },
+          confidence: clampNum(st.confidence, 0, 1, 0.7),
+        };
+      })
+      .filter(Boolean);
+  }
+  if (Array.isArray(obj.parts)) {
+    obj.parts = obj.parts
+      .slice(0, 80)
+      .map((p, idx) => {
+        if (!p || typeof p !== 'object') return null;
+        const pt = p as Record<string, unknown>;
+        const box = clampBox(pt.box);
+        if (!box) return null;
+        return {
+          ...pt,
+          id: uniqueId(pt.id, 'M', idx),
+          label: clampStr(pt.label, 120, `Part ${idx + 1}`),
+          box,
+          curve: clampPoints(pt.curve, 40),
+          confidence: clampNum(pt.confidence, 0, 1, 0.7),
+          note: clampStr(pt.note, 300, ''),
+        };
+      })
+      .filter(Boolean);
+  }
+  if (Array.isArray(obj.stoneZones)) {
+    obj.stoneZones = obj.stoneZones
+      .slice(0, 20)
+      .map((zItem, idx) => {
+        if (!zItem || typeof zItem !== 'object') return null;
+        const zn = zItem as Record<string, unknown>;
+        const box = clampBox(zn.box);
+        if (!box) return null;
+        return {
+          ...zn,
+          id: uniqueId(zn.id, 'Z', idx),
+          label: clampStr(zn.label, 120, `Zone ${idx + 1}`),
+          box,
+          estimatedCount: Math.round(clampNum(zn.estimatedCount, 0, 300, 0)),
+          confidence: clampNum(zn.confidence, 0, 1, 0.7),
+        };
+      })
+      .filter(Boolean);
+  }
+  if (Array.isArray(obj.patterns)) {
+    obj.patterns = obj.patterns
+      .slice(0, 10)
+      .map((pat, idx) => {
+        if (!pat || typeof pat !== 'object') return null;
+        const p = pat as Record<string, unknown>;
+        const motifBox = clampBox(p.motifBox);
+        if (!motifBox) return null;
+        const c = Array.isArray(p.center) && p.center.length >= 2
+          ? [clampNum(p.center[0], 0, 1000, 500), clampNum(p.center[1], 0, 1000, 500)]
+          : null;
+        return {
+          ...p,
+          id: clampStr(p.id, 40, `P${String(idx + 1).padStart(3, '0')}`),
+          label: clampStr(p.label, 120, `Pattern ${idx + 1}`),
+          motifBox,
+          repeatCount: Math.round(clampNum(p.repeatCount, 2, 64, 2)),
+          stonesPerMotif: Math.round(clampNum(p.stonesPerMotif, 1, 60, 1)),
+          center: c,
+          confidence: clampNum(p.confidence, 0, 1, 0.7),
+        };
+      })
+      .filter(Boolean);
+  }
+  if (Array.isArray(obj.warnings)) {
+    obj.warnings = obj.warnings.slice(0, 25).map(w => clampStr(w, 400));
+  }
+  return obj;
+}
+
   let analysis: Analysis;
   try {
-    analysis = AnalysisSchema.parse(JSON.parse(text));
-  } catch {
-    throw new Error('Vision output failed schema validation. The raw response was preserved for inspection.');
+    analysis = AnalysisSchema.parse(sanitizeRawAnalysis(JSON.parse(text)));
+  } catch (err) {
+    const detail = err instanceof z.ZodError
+      ? err.issues.slice(0, 3).map(i => `${i.path.join('.') || 'root'}: ${i.message}`).join('; ')
+      : err instanceof Error ? err.message : 'invalid JSON';
+    throw new Error(`Vision output failed schema validation (${detail}). The raw response was preserved for inspection.`);
   }
 
   // --- Pass 2: Zoomed high-res crops for dense stoneZones or uncertain hero stones ---

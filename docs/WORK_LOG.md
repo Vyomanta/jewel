@@ -382,3 +382,9 @@ their provenance or claim that their outputs meet production requirements.
 
 - Added priority-1 **Supabase Storage** REST backend to `apps/web/src/lib/store.ts` (activates automatically when `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`/`SUPABASE_SECRET_KEY` are configured; defaults to bucket `jewel-artifacts`), avoiding Vercel Blob Hobby's 2,000/month Advanced Operations cap with zero extra npm dependencies. Preserved Vercel Blob and local disk fallbacks.
 - Added unit test `apps/web/src/lib/store.test.ts` verifying write (upsert), read, exists, list, and delete REST calls, and documented env vars in `.env.example`.
+
+
+## 2026-12-01 18:54 IST — Vision Schema Sanitizer & Multi-Category 3D Job Support (Zero Colab Restart)
+
+- **Vision Sanitizer (`apps/web/src/lib/vision.ts`):** Added `sanitizeRawAnalysis()` before `AnalysisSchema.parse()` to safely clamp out-of-range coordinates (`0..1000`), ensure valid boxes (`y0 < y1`, `x0 < x1`), convert `<= 0` dimensions to `null`, trim over-long strings/arrays, and deduplicate colliding IDs; also surfaces exact Zod issue paths if validation ever still fails.
+- **All Jewelry Categories Unlocked (`apps/web/src/app/api/sessions/[id]/jobs/route.ts`, `apps/web/src/lib/lab-schema.ts`):** Removed the legacy ring-only guard so earrings, pendants, bracelets, and necklaces can run FLUX.2 + TRELLIS.2 3D reconstruction, setting `enableMeshGate: isRing` so already-running Colab L4 workers handle non-ring items cleanly without requiring a Colab restart.

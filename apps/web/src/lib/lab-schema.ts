@@ -121,6 +121,8 @@ export type ProxyParams = {
 };
 export type Job = {
   id: string; sessionId: string; analysisRevision: string;
+  category?: Analysis['category'];
+  enableMeshGate?: boolean;
   autoDispatch?: boolean;
   useSemimount?: boolean;
   generateOpenSourceSemimount?: boolean;

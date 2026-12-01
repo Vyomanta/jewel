@@ -17,7 +17,7 @@ export async function POST(request:Request,ctx:{params:Promise<{id:string}>}){tr
   const ids=new Set(session.analysis.stones.map(s=>s.id));
   if(new Set(data.stones.map(s=>s.id)).size!==data.stones.length||data.stones.some(s=>!ids.has(s.id)))throw new Error('Mask corrections must refer to detected gemstone IDs.');
   if(!session.analysis.quality.suitable)throw new Error('The photograph was assessed as unsuitable. Use a clearer photograph.');
-  if(session.analysis.category!=='ring')throw new Error('This initial 3D reconstruction test supports rings. Diagrams remain available for this jewelry category.');
+  const isRing=session.analysis.category==='ring';
   if(data.mode!=='single'&&(!session.views||!session.proxyRevision))throw new Error('Generate the shared-proxy views first.');
   let semimountPrompt:string|undefined;
   let fluxModelId:string|undefined;
@@ -45,6 +45,6 @@ export async function POST(request:Request,ctx:{params:Promise<{id:string}>}){tr
       }catch{}
     }
   }
-  const job:Job={id:randomUUID(),sessionId:session.id,analysisRevision:session.analysisRevision,useSemimount,generateOpenSourceSemimount,...(data.semimountOnly?{semimountOnly:true}:{}),...(semimountPrompt?{semimountPrompt}:{}),...(fluxModelId?{fluxModelId}:{}),status:'queued',mode:data.mode,createdAt:new Date().toISOString(),maskInset:data.maskInset,stones:data.stones,stage:generateOpenSourceSemimount?'Queued for Colab L4 (Vision prompt → FLUX.2 semi-mount → TRELLIS.2)':useSemimount?'Waiting for Colab L4 (hollow semi-mount)':'Waiting for the Colab Run cell'};
+  const job:Job={id:randomUUID(),sessionId:session.id,analysisRevision:session.analysisRevision,category:session.analysis.category,enableMeshGate:isRing,useSemimount,generateOpenSourceSemimount,...(data.semimountOnly?{semimountOnly:true}:{}),...(semimountPrompt?{semimountPrompt}:{}),...(fluxModelId?{fluxModelId}:{}),status:'queued',mode:data.mode,createdAt:new Date().toISOString(),maskInset:data.maskInset,stones:data.stones,stage:generateOpenSourceSemimount?'Queued for Colab L4 (Vision prompt → FLUX.2 semi-mount → TRELLIS.2)':useSemimount?'Waiting for Colab L4 (hollow semi-mount)':'Waiting for the Colab Run cell'};
   return await locked(async()=>{if((await jobs()).some(j=>j.sessionId===session.id&&['queued','processing'].includes(j.status)))throw new Error('This session already has a queued or running reconstruction.');await saveJob(job);return Response.json(publicJob(job),{status:202});});
 }catch(e){return failure(e);}}
