@@ -40,7 +40,7 @@ export async function POST(request:Request){
       if(payload.action==='claim'){
         await touchStatus('ready','Colab L4 connected and watching for uploads.');
         const all=await jobs();
-        if(all.some(j=>j.status==='processing'&&j.startedAt&&Date.now()-Date.parse(j.startedAt)<600000))return {job:null,message:'A GPU job is already running.'};
+        if(all.some(j=>j.status==='processing'&&j.startedAt&&Date.now()-Date.parse(j.startedAt)<1200000))return {job:null,message:'A GPU job is already running.'};
         const job=nextRelayJob(all,{...(payload.jobId?{jobId:payload.jobId}:{}),...(payload.sessionId?{sessionId:payload.sessionId}:{})});
         if(!job)return {job:null,message:'No queued test. Queue a reconstruction in the app first.'};
         const session=await getSession(job.sessionId);
@@ -57,7 +57,7 @@ export async function POST(request:Request){
       if(!payload.jobId||!payload.leaseId)throw new Error('Missing job lease.');
       const job=await getJob(payload.jobId);
       if(job.status!=='processing'||job.leaseId!==payload.leaseId)throw new Error('This job lease is no longer active.');
-      if(job.startedAt&&Date.now()-Date.parse(job.startedAt)>600000)throw new Error('Job deadline exceeded.');
+      if(job.startedAt&&Date.now()-Date.parse(job.startedAt)>1200000)throw new Error('Job deadline exceeded.');
       const session=await getSession(job.sessionId);
       if(session.analysisRevision!==job.analysisRevision)throw new Error('The input revision changed.');
       if(payload.action==='progress'){await touchStatus('processing',payload.stage??'Processing on Colab L4');job.stage=payload.stage??'Processing';await saveJob(job);return {ok:true};}
