@@ -46,17 +46,30 @@ const threeDir = path.resolve('node_modules/three');
 const metalHex = args['metal-hex'] || '';
 const forceMetalHex = args['force-metal-hex'] === 'true' || args['force-metal-hex'] === '1';
 const assemblyJsonPath = args['assembly-json'] ? path.resolve(args['assembly-json']) : '';
+const itemCategory = (args.category || 'ring').toLowerCase();
+const isFrontalCategory = ['pendant', 'earring', 'brooch', 'cufflink', 'necklace', 'bracelet'].includes(itemCategory);
 
-const VIEW_SPECS = [
-  { name: '01_front', label: '1. Front', pos: [0, 0.15, 2.35], target: [0, 0.02, 0] },
-  { name: '02_rear', label: '2. Rear', pos: [0, 0.15, -2.35], target: [0, 0.02, 0] },
-  { name: '03_left', label: '3. Left Profile', pos: [-2.35, 0.15, 0], target: [0, 0.02, 0] },
-  { name: '04_right', label: '4. Right Profile', pos: [2.35, 0.15, 0], target: [0, 0.02, 0] },
-  { name: '05_top', label: '5. Top Down', pos: [0, 2.45, 0.08], target: [0, 0.08, 0] },
-  { name: '06_three_quarter_left', label: '6. Hero 3/4 Left', pos: [-1.55, 0.95, 1.55], target: [0, 0.04, 0] },
-  { name: '07_three_quarter_right', label: '7. Hero 3/4 Right', pos: [1.55, 0.95, 1.55], target: [0, 0.04, 0] },
-  { name: '08_crown_closeup', label: '8. Crown & Pavé Macro', pos: [0.68, 0.92, 0.85], target: [0, 0.34, 0] },
-];
+const VIEW_SPECS = isFrontalCategory
+  ? [
+      { name: '01_front', label: '1. Front Hero', pos: [0, 0.02, 2.25], target: [0, 0, 0] },
+      { name: '02_rear', label: '2. Back Gallery', pos: [0, 0.02, -2.25], target: [0, 0, 0] },
+      { name: '03_left', label: '3. Left Profile', pos: [-2.25, 0.02, 0], target: [0, 0, 0] },
+      { name: '04_right', label: '4. Right Profile', pos: [2.25, 0.02, 0], target: [0, 0, 0] },
+      { name: '05_top', label: '5. Top / Bail View', pos: [0, 2.25, 0.45], target: [0, 0.05, 0] },
+      { name: '06_three_quarter_left', label: '6. Hero 3/4 Left', pos: [-1.25, 0.45, 1.85], target: [0, 0, 0] },
+      { name: '07_three_quarter_right', label: '7. Hero 3/4 Right', pos: [1.25, 0.45, 1.85], target: [0, 0, 0] },
+      { name: '08_crown_closeup', label: '8. Front Setting Macro', pos: [0.22, 0.12, 1.15], target: [0, 0, 0] },
+    ]
+  : [
+      { name: '01_front', label: '1. Front', pos: [0, 0.15, 2.35], target: [0, 0.02, 0] },
+      { name: '02_rear', label: '2. Rear', pos: [0, 0.15, -2.35], target: [0, 0.02, 0] },
+      { name: '03_left', label: '3. Left Profile', pos: [-2.35, 0.15, 0], target: [0, 0.02, 0] },
+      { name: '04_right', label: '4. Right Profile', pos: [2.35, 0.15, 0], target: [0, 0.02, 0] },
+      { name: '05_top', label: '5. Top Down', pos: [0, 2.45, 0.08], target: [0, 0.08, 0] },
+      { name: '06_three_quarter_left', label: '6. Hero 3/4 Left', pos: [-1.55, 0.95, 1.55], target: [0, 0.04, 0] },
+      { name: '07_three_quarter_right', label: '7. Hero 3/4 Right', pos: [1.55, 0.95, 1.55], target: [0, 0.04, 0] },
+      { name: '08_crown_closeup', label: '8. Crown & Pavé Macro', pos: [0.68, 0.92, 0.85], target: [0, 0.34, 0] },
+    ];
 
 const html = `<!doctype html><html><body style="margin:0;background:#07080b">
 <canvas id="c" width="600" height="600"></canvas>
