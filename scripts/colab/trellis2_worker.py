@@ -459,7 +459,6 @@ def main() -> None:
             pass
 
         pipeline = Trellis2ImageTo3DPipeline.from_pretrained(str(local_ckpt))
-        pipeline.cuda()
         report["loadSeconds"] = round(time.perf_counter() - t_load, 2)
 
         seed = int(job.get("seed", 42))
@@ -471,7 +470,8 @@ def main() -> None:
 
         for attempt in range(max_gate2_attempts):
             attempt_seed = seed if attempt == 0 else seed + 101
-            save(f"Reconstructing 3D ring with TRELLIS.2 ({actual_pipe}, attempt {attempt + 1}/{max_gate2_attempts}, seed={attempt_seed})")
+            save(f"Reconstructing 3D {item_category} with TRELLIS.2 ({actual_pipe}, attempt {attempt + 1}/{max_gate2_attempts}, seed={attempt_seed})")
+            pipeline.cuda()
             torch.cuda.synchronize()
             torch.cuda.reset_peak_memory_stats()
             t_inf = time.perf_counter()
@@ -496,9 +496,15 @@ def main() -> None:
                 gate2Attempts=attempt + 1,
             )
 
-            save("Post-processing smooth remeshed PBR GLB (o_voxel.postprocess.to_glb)")
+            # CRITICAL: Offload TRELLIS.2 (4B weights, ~15 GiB VRAM) off the GPU BEFORE o_voxel.postprocess.to_glb()
+            # so nvdiffrast / xatlas texture baking has full L4 VRAM and never OOM-crashes after xatlas 100%!
+            save("Offloading TRELLIS.2 from GPU & baking smooth PBR GLB (o_voxel.postprocess.to_glb)")
             t_post = time.perf_counter()
             import gc as _gc
+            try:
+                pipeline.cpu()
+            except Exception:
+                pass
             _gc.collect()
             torch.cuda.empty_cache()
             mesh.simplify(16777216)
