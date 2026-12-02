@@ -9,6 +9,7 @@ import VendorHandoff from '@/components/VendorHandoff';
 import { maskIssue } from '@/lib/mask-quality';
 import { relayMatchesJob, type RelayScope } from '@/lib/relay-queue';
 import { DEFAULT_CATEGORY_DIMENSIONS_MM, DEFAULT_RING_SIZE_US, RING_SIZES, ringSizeToMm } from '@/lib/reconstruction/ring-calibration';
+import { shouldUseRepeatingUnitBuilder } from '@/lib/parametric/repeating-jewelry';
 
 const MetalViewer = dynamic(() => import('@/components/ModelReview'), {
   ssr: false,
@@ -17,6 +18,10 @@ const MetalViewer = dynamic(() => import('@/components/ModelReview'), {
 const ParametricRingStudio = dynamic(() => import('@/components/ParametricRingStudio'), {
   ssr: false,
   loading: () => <div className="loading-panel">Preparing Parametric Modular 3D Studio…</div>,
+});
+const RepeatingJewelryStudio = dynamic(() => import('@/components/RepeatingJewelryStudio'), {
+  ssr: false,
+  loading: () => <div className="loading-panel">Preparing 1-Motif Modular Necklace / Bracelet 3D Engine…</div>,
 });
 const SemimountShowcase = dynamic(() => import('@/components/SemimountShowcase'), {
   ssr: false,
@@ -210,7 +215,13 @@ export default function Page() {
       setStones(detectedStones);
       setSelected(detectedStones.map(s => s.id));
 
-      if (autoBuildOnUpload) {
+      if (shouldUseRepeatingUnitBuilder(analyzed.analysis)) {
+        setStudioMode('parametric');
+        setStep('studio3d');
+        setNotice(
+          `Detected repeating-unit ${analyzed.analysis!.category} — opened the 1-Motif Modular 3D Builder immediately (zero melted clusters).`,
+        );
+      } else if (autoBuildOnUpload) {
         setBusy('Queuing Gate 1 FLUX.2 semi-mount + Gate 2 TRELLIS.2 3D on Colab L4…');
         const queued = await api<Job>(`/api/sessions/${analyzed.id}/jobs`, {
           method: 'POST',
@@ -729,7 +740,9 @@ export default function Page() {
                           setStep('studio3d');
                         }}
                       >
-                        Open Parametric 3D Customizer (Full Live Morph) →
+                        {shouldUseRepeatingUnitBuilder(analysis)
+                          ? `Open 1-Motif Modular 3D ${analysis.category.charAt(0).toUpperCase() + analysis.category.slice(1)} →`
+                          : 'Open Parametric 3D Customizer (Full Live Morph) →'}
                       </button>
                       <button className="secondary" onClick={() => setStep('semimount')}>
                         Neural Semi-Mount + TRELLIS.2 (Colab L4) →
@@ -894,7 +907,9 @@ export default function Page() {
                         className={studioMode === 'parametric' ? 'primary' : 'secondary'}
                         onClick={() => setStudioMode('parametric')}
                       >
-                        Parametric Modular CAD (Full Morph)
+                        {shouldUseRepeatingUnitBuilder(analysis)
+                          ? `1-Motif Modular 3D ${analysis.category.charAt(0).toUpperCase() + analysis.category.slice(1)}`
+                          : 'Parametric Modular CAD (Full Morph)'}
                       </button>
                       {has3D && job?.modelUrl && (
                         <button
@@ -925,6 +940,8 @@ export default function Page() {
                           <span>{Number(job.report?.inferenceSeconds ?? 0).toFixed(1)} s on L4</span>
                         </div>
                       </>
+                    ) : shouldUseRepeatingUnitBuilder(analysis) ? (
+                      <RepeatingJewelryStudio session={session} />
                     ) : (
                       <ParametricRingStudio
                         session={session}

@@ -387,6 +387,12 @@ def main() -> None:
             if gate1_history:
                 report["gate1History"] = gate1_history
                 report["gate1BestScore"] = best_score
+                if best_score < 7 and not job.get("semimountOnly"):
+                    last_defects = "; ".join(gate1_history[-1].get("defects") or []) or "semi-mount fidelity below 7/10"
+                    raise RuntimeError(
+                        f"Gate 1 quality guard blocked 3D build (best semi-mount score {best_score}/10 < 7): {last_defects}. "
+                        "Inspect semimount-generated.png or use the Modular 1-Motif 3D Builder for repeating-unit necklaces/bracelets."
+                    )
         clean_rgba = prepare_clean_ring_rgba(original)
         clean_rgba.save(root / "processed-0.png")
         report["conditioningSeconds"] = round(time.perf_counter() - t0, 2)
