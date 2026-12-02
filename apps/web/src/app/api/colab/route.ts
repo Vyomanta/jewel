@@ -31,10 +31,37 @@ export async function POST(request:Request){
     };
     if(payload.action==='heartbeat'){
       await touchStatus('ready',payload.stage??'Colab L4 connected directly.',true);
+      // Fresh worker startup ("ONLINE"): release any orphaned `processing` job from a previous stopped Colab run
+      // so restarting the Colab cell immediately picks up queued jobs instead of waiting 20 minutes!
+      if(payload.stage&&/ONLINE/i.test(payload.stage)){
+        await locked(async()=>{
+          const all=await jobs();
+          for(const j of all){
+            if(j.status==='processing'){
+              j.status='failed';
+              j.error='Previous Colab worker restarted before this job completed.';
+              j.finishedAt=new Date().toISOString();
+              await saveJob(j);
+            }
+          }
+        });
+      }
       return Response.json({ok:true},{headers});
     }
     if(payload.action==='offline'){
       await touchStatus('offline',payload.stage??'Colab L4 worker stopped.',true);
+      // Cleanly release any in-flight `processing` job so the queue is never blocked for 20 minutes
+      await locked(async()=>{
+        const all=await jobs();
+        for(const j of all){
+          if(j.status==='processing'){
+            j.status='failed';
+            j.error='Colab worker was stopped before this job completed.';
+            j.finishedAt=new Date().toISOString();
+            await saveJob(j);
+          }
+        }
+      });
       return Response.json({ok:true},{headers});
     }
     const result=await locked(async()=>{
