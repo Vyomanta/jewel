@@ -16,6 +16,8 @@ VERCEL_URL = VERCEL_URL.strip().rstrip("/")
 API = f"{VERCEL_URL}/api/colab"
 
 # 0. Check GPU hardware (L4 24GB bfloat16 recommended)
+if not shutil.which("nvidia-smi"):
+    raise RuntimeError("No NVIDIA GPU attached (you are on CPU runtime)! Click Runtime -> Change runtime type -> L4 GPU -> Save, then click Play (▶) again.")
 gpu_info = subprocess.run(
     ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
     capture_output=True, text=True,
