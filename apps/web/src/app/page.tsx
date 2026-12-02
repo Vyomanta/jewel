@@ -215,13 +215,7 @@ export default function Page() {
       setStones(detectedStones);
       setSelected(detectedStones.map(s => s.id));
 
-      if (shouldUseRepeatingUnitBuilder(analyzed.analysis)) {
-        setStudioMode('parametric');
-        setStep('studio3d');
-        setNotice(
-          `Detected repeating-unit ${analyzed.analysis!.category} — opened the 1-Motif Modular 3D Builder immediately (zero melted clusters).`,
-        );
-      } else if (autoBuildOnUpload) {
+      if (autoBuildOnUpload) {
         setBusy('Queuing Gate 1 FLUX.2 semi-mount + Gate 2 TRELLIS.2 3D on Colab L4…');
         const queued = await api<Job>(`/api/sessions/${analyzed.id}/jobs`, {
           method: 'POST',
