@@ -410,3 +410,11 @@ their provenance or claim that their outputs meet production requirements.
 - **Phase 6 — Universal mm Calibration, `.3dm` Export & Studio UI (`reconstruction/ring-calibration.ts`, `cad-exporter.ts`, `api/jobs/[id]/cad-export/route.ts`, `api/sessions/[id]/route.ts`, `app/page.tsx`):** Added `calibrateJewelryToMillimeters()`, category-appropriate `00_Construction` Rhino NURBS reference geometry, `PATCH /api/sessions/[id]` manual category override, and dynamic Ring Size vs. Target mm sizing UI.
 - **Web Sample Dataset (`scripts/utilities/fetch_jewelry_samples.py`, `samples/`):** Sourced and verified **96 open-licensed jewelry images** (`12` per category across `ring`, `earring`, `pendant`, `necklace`, `bracelet`, `bangle`, `brooch`, `cufflink`) with full provenance and dimensions in `samples/manifest.json`.
 - **Verification:** `npm run check` passed (`tsc --noEmit` 0 errors; `25/25` test files, `93/93` tests incl. `universal-jewelry.test.ts`), Python `unittest` (`5/5` OK) + `py_compile` passed, and `npm run build` compiled all 26 Next.js routes cleanly. Live Colab GPU runs across all 8 sample categories remain for user/benchmark testing.
+
+
+## 2026-12-02 15:01 IST — Dark-Velvet Gem Preservation, Anti-Cable-Chain Necklace Prompt & Hollow-Basket Rim Snapping
+
+- **Root causes diagnosed from live `04_necklace_hall_sapphire_necklace_01.jpg` test on `jewel-puce-ten.vercel.app`:**
+  1. `pre_clean_background=True` ran `rembg` before FLUX.2 on pitch-black museum velvet, causing `rembg` to erase dark royal-blue sapphires on the right half of the necklace. Updated `scripts/colab/trellis2_worker.py` to auto-detect dark uniform studio backdrops (`corner_lum < 55`, `corner_std < 30`) and pass the untouched photo straight to FLUX.2.
+  2. `"articulated metal link structure"` in `flux-prompt.ts` caused FLUX.2 to replace missing sapphire clusters with a generic silver cable chain. Updated `flux-prompt.ts` and `flux-verify.ts` to preserve full 360° cluster/halo collar geometry and strictly reject cable-chain substitutions.
+  3. In `stone-placement.ts` (`placeStonesOnLinearOrDropMesh`), rays fired at the center of hollow empty stone baskets passed straight through the empty hole (`hits.length === 0`) and skipped seating the stone. Added 4-point cardinal rim probing around empty basket openings to seat gemstones dead-center inside hollow baskets.

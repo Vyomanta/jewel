@@ -169,8 +169,9 @@ function buildCategoryFluxGuidance(category: Analysis['category'], analysis?: An
     case 'necklace':
       return [
         'CATEGORY RULE (NECKLACE — CRITICAL):',
-        '- This is a NECKLACE (tennis, collar, choker, bib, or station necklace). Preserve the complete articulated metal link structure, central focal drop/stations, and clasp in their exact curve and alloy color.',
-        '- Remove every diamond and colored gemstone from every link, station, and focal basket, leaving crisp hollow open baskets (pure white studio background visible straight through larger openings) and precise empty drilled seats on pavé links.',
+        '- This is a NECKLACE. Preserve 100% of the exact original collar/halo/cluster/tennis layout all the way around the full loop in its exact camera angle, proportions, and alloy color.',
+        '- For cluster, halo, collar, or bib necklaces: keep EVERY SINGLE oval/cushion/pear/round halo basket and surrounding micro-pavé frame in its exact position and size around the entire 360-degree necklace — NEVER simplify or replace stone-set clusters with a plain cable chain!',
+        '- Remove every diamond and colored gemstone from every basket and halo frame, revealing completely hollow open center baskets (pure solid white studio background visible straight through every center opening) and precise empty drilled circular seats around every halo rim.',
       ];
     case 'earring':
       return [

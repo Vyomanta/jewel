@@ -90,7 +90,7 @@ export async function verifySemimountImage(
           : cat === 'bracelet' || cat === 'bangle'
             ? `4. shankAndHoleIntact (0..2): 2 = exact ${cat} wrist profile, open wrist bore or articulated tennis links, clasp/hinge, and empty stone seats match Image 1; 1 = minor link/seat imperfection; 0 = band broken, links fused into a solid bar, or wrist bore filled.`
             : cat === 'necklace'
-              ? '4. shankAndHoleIntact (0..2): 2 = exact necklace link/collar curve, focal drop/stations, clasp, and empty stone seats match Image 1; 1 = minor link or seat imperfection; 0 = links broken/melted or silhouette distorted.'
+              ? '4. shankAndHoleIntact (0..2): 2 = exact full 360-degree necklace collar/cluster/halo/tennis layout and every stone basket match Image 1; 1 = minor seat imperfection; 0 = clusters erased or replaced by a generic cable chain, links broken, or silhouette distorted.'
               : `4. shankAndHoleIntact (0..2): 2 = exact ${cat} sculpted metal frame, backing/pin/toggle, and empty drilled seats match Image 1; 1 = minor seat imperfection; 0 = frame broken or distorted.`;
 
   const instruction = [

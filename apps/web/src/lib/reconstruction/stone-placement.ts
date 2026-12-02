@@ -1872,30 +1872,62 @@ function placeStonesOnLinearOrDropMesh(
 
   const maxStoneSpan = stones.length >= 6 ? maxExt * 0.13 : maxExt * 0.24;
 
-  // Snap each detected stone using normalized 2D->3D correspondence onto the front surface
+  // Snap each detected stone using normalized 2D->3D correspondence onto the front surface.
+  // If a center ray passes straight through a HOLLOW empty stone basket (hits.length === 0),
+  // probe the 4 surrounding rim points at radius ~0.48*w to find the metal basket rim Z and seat the stone dead-center inside it!
   for (const s of stones.slice(0, 64)) {
     const sp = boxSpan(s);
     const nx = (sp.cx - refBox[1]) / refW - 0.5;
     const ny = 0.5 - (sp.cy - refBox[0]) / refH;
     const px = mid.x + nx * size.x * 0.94;
     const py = mid.y + ny * size.y * 0.94;
-    raycaster.set(new THREE.Vector3(px, py, startZ), rayDir);
-    let hits = raycaster.intersectObjects(meshes, true);
-    if (hits.length === 0) {
-      // Try opposite face if mesh front is -Z
-      raycaster.set(new THREE.Vector3(px, py, mid.z - size.z * 0.65 - maxExt * 0.4), new THREE.Vector3(0, 0, 1));
-      hits = raycaster.intersectObjects(meshes, true);
-    }
-    if (hits.length === 0) continue;
     const w = Math.max(maxExt * 0.025, Math.min(maxStoneSpan, (sp.w / refW) * size.x * 0.92));
     const l = Math.max(maxExt * 0.025, Math.min(maxStoneSpan, (sp.h / refH) * size.y * 0.92));
     const d = Math.min(w, l) * 0.6;
-    const sign = hits[0]!.point.z >= mid.z ? 1 : -1;
+
+    raycaster.set(new THREE.Vector3(px, py, startZ), rayDir);
+    let hits = raycaster.intersectObjects(meshes, true);
+    if (hits.length === 0) {
+      raycaster.set(new THREE.Vector3(px, py, mid.z - size.z * 0.65 - maxExt * 0.4), new THREE.Vector3(0, 0, 1));
+      hits = raycaster.intersectObjects(meshes, true);
+    }
+
+    let seatX = px;
+    let seatY = py;
+    let seatZ = mid.z;
+    let sign = 1;
+    let snapped = false;
+
+    if (hits.length > 0) {
+      seatX = hits[0]!.point.x;
+      seatY = hits[0]!.point.y;
+      seatZ = hits[0]!.point.z;
+      sign = seatZ >= mid.z ? 1 : -1;
+      snapped = true;
+    } else {
+      // Hollow basket rim probe: sample 4 cardinal points around the empty basket opening
+      const rx = Math.max(w * 0.52, maxExt * 0.02);
+      const ry = Math.max(l * 0.52, maxExt * 0.02);
+      const rimZs: number[] = [];
+      for (const [dx, dy] of [[rx, 0], [-rx, 0], [0, ry], [0, -ry]] as const) {
+        raycaster.set(new THREE.Vector3(px + dx, py + dy, startZ), rayDir);
+        const rh = raycaster.intersectObjects(meshes, true);
+        if (rh.length > 0) rimZs.push(rh[0]!.point.z);
+      }
+      if (rimZs.length >= 2) {
+        rimZs.sort((a, b) => a - b);
+        seatZ = rimZs[Math.floor(rimZs.length / 2)]!;
+        sign = seatZ >= mid.z ? 1 : -1;
+        snapped = true;
+      }
+    }
+
+    if (!snapped) continue;
     placed.push({
       id: s.id,
       role: s.role,
       cut: s.cut === 'unknown' ? 'round' : s.cut,
-      position: [hits[0]!.point.x, hits[0]!.point.y, hits[0]!.point.z + sign * d * 0.08],
+      position: [seatX, seatY, seatZ + sign * d * 0.08],
       normal: [0, 0, sign],
       width: w,
       length: l,

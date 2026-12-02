@@ -113,14 +113,32 @@ def generate_open_source_semimount(
                 raise RuntimeError(f"diffusers install failed: {err2[-400:] or err[-400:]}")
             from diffusers import Flux2KleinPipeline  # type: ignore
 
-    # Pre-isolate ring onto a pure white canvas so FLUX.2 spends 100% of its steps on stone removal
-    # rather than fighting dark boxes or textured rock backgrounds.
+    # Pre-isolate onto a pure white canvas for cluttered/hand/light backdrops,
+    # BUT skip rembg pre-isolation on dark studio/velvet backdrops (e.g. black velvet with dark sapphires/emeralds)
+    # because rembg confuses dark colored gemstones with the black background and erases parts of the jewelry!
     if pre_clean_background:
-        save_stage("Pre-isolating ring onto pure white studio canvas for FLUX.2...")
-        clean_rgba = prepare_clean_ring_rgba(original)
-        white_bg = Image.new("RGB", clean_rgba.size, (255, 255, 255))
-        white_bg.paste(clean_rgba, mask=clean_rgba.getchannel("A"))
-        rgb_in = white_bg
+        import numpy as np
+        arr_rgb = np.asarray(original.convert("RGB"), dtype=np.float32)
+        h_bg, w_bg = arr_rgb.shape[:2]
+        patch = max(8, min(h_bg, w_bg) // 18)
+        corners = np.concatenate([
+            arr_rgb[:patch, :patch].reshape(-1, 3),
+            arr_rgb[:patch, -patch:].reshape(-1, 3),
+            arr_rgb[-patch:, :patch].reshape(-1, 3),
+            arr_rgb[-patch:, -patch:].reshape(-1, 3),
+        ], axis=0)
+        corner_lum = float(np.mean(0.299 * corners[:, 0] + 0.587 * corners[:, 1] + 0.114 * corners[:, 2]))
+        corner_std = float(np.std(corners))
+        if corner_lum < 55.0 and corner_std < 30.0:
+            save_stage("Dark studio backdrop detected — passing untouched image directly to FLUX.2 to preserve dark gemstones")
+            rgb_in = original.convert("RGB")
+            rgb_in.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+        else:
+            save_stage("Pre-isolating jewelry onto pure white studio canvas for FLUX.2...")
+            clean_rgba = prepare_clean_ring_rgba(original)
+            white_bg = Image.new("RGB", clean_rgba.size, (255, 255, 255))
+            white_bg.paste(clean_rgba, mask=clean_rgba.getchannel("A"))
+            rgb_in = white_bg
     else:
         rgb_in = original.convert("RGB")
         rgb_in.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
