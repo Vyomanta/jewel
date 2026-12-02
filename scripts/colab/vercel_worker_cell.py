@@ -1,6 +1,6 @@
 #@title ⚡ JEWEL GPU WORKER — Click ▶ (ON) to Connect, ■ (OFF) to Stop { display-mode: "form" }
 VERCEL_URL = "https://jewel-puce-ten.vercel.app" #@param {type:"string"}
-POLL_SECONDS = 8 #@param {type:"integer"}
+POLL_SECONDS = 5 #@param {type:"integer"}
 
 """
 Jewel 1-Click ON/OFF Colab L4 Worker:
@@ -103,104 +103,41 @@ if not Path("/content/TRELLIS.2").exists():
 TOOLS_DIR = Path("/content/jewel-trellis2-tools")
 REPO_DIR = Path("/content/jewel-repo")
 if REPO_DIR.exists():
-    subprocess.run(["git", "-C", str(REPO_DIR), "pull", "--ff-only"], check=False)
+    subprocess.run(["git", "-C", str(REPO_DIR), "fetch", "--depth", "1", "origin", "main"], check=False)
+    subprocess.run(["git", "-C", str(REPO_DIR), "reset", "--hard", "origin/main"], check=False)
 else:
     subprocess.run(["git", "clone", "--depth", "1", "https://github.com/Vyomanta/jewel.git", str(REPO_DIR)], check=True)
 TOOLS_DIR.mkdir(parents=True, exist_ok=True)
-for fn in ("trellis2_worker.py", "trellis2_conditioning.py"):
-    shutil.copy2(REPO_DIR / "scripts/colab" / fn, TOOLS_DIR / fn)
+for fn in ("trellis2_daemon.py", "trellis2_worker.py", "trellis2_conditioning.py"):
+    src = REPO_DIR / "scripts/colab" / fn
+    if src.exists():
+        shutil.copy2(src, TOOLS_DIR / fn)
 
-# 5. Announce READY and poll continuously (Stop cell ■ cleanly marks Offline)
-post_api({"action": "heartbeat", "stage": "Colab L4 ONLINE — upload any ring on Vercel to start!"}, timeout=20)
-print(f"\n✅ JEWEL COLAB L4 IS ON! Connected to {VERCEL_URL}")
-print("   Upload any ring on Vercel — processing starts automatically. Click Stop (■) to turn OFF.\n")
+# 5. Launch Persistent Warm Resident GPU Daemon (models stay warm in RAM: ~1.5-2 min per upload!)
+env = os.environ.copy()
+env["PYTHONPATH"] = f"/content/TRELLIS.2:{TOOLS_DIR}"
+env["CUDA_HOME"] = str(ENV_DIR)
+env["PATH"] = f"{ENV_DIR}/bin:" + env.get("PATH", "")
+env["LD_LIBRARY_PATH"] = f"{ENV_DIR}/lib:" + env.get("LD_LIBRARY_PATH", "")
+env["U2NET_HOME"] = "/content/drive/MyDrive/Jewel_Trellis2_Cache/rembg"
+env["JEWEL_VERCEL_URL"] = VERCEL_URL
+env["JEWEL_BRIDGE_TOKEN"] = BRIDGE_TOKEN
+env["JEWEL_POLL_SECONDS"] = str(max(2, int(POLL_SECONDS)))
+env["PYTHONUNBUFFERED"] = "1"
 
+proc = subprocess.Popen(
+    [str(PY_BIN), "-u", str(TOOLS_DIR / "trellis2_daemon.py")],
+    env=env,
+)
 try:
-    while True:
-        try:
-            res = post_api({"action": "claim"})
-            job = res.get("job")
-            if not job:
-                time.sleep(max(2, int(POLL_SECONDS)))
-                continue
-
-            job_id = job["id"]
-            lease_id = job["leaseId"]
-            print(f"\n>>> Claimed ring job {job_id} (autoSemimount={job.get('generateOpenSourceSemimount')})")
-            work = Path(f"/content/t2_jobs/{job_id}")
-            work.mkdir(parents=True, exist_ok=True)
-            (work / "original.png").write_bytes(base64.b64decode(job["original"]))
-            job_meta = {k: v for k, v in job.items() if k not in ("original", "views")}
-            (work / "request.json").write_text(json.dumps(job_meta, indent=2), encoding="utf-8")
-
-            env = os.environ.copy()
-            env["PYTHONPATH"] = "/content/TRELLIS.2:/content/jewel-trellis2-tools"
-            env["CUDA_HOME"] = str(ENV_DIR)
-            env["PATH"] = f"{ENV_DIR}/bin:" + env.get("PATH", "")
-            env["LD_LIBRARY_PATH"] = f"{ENV_DIR}/lib:" + env.get("LD_LIBRARY_PATH", "")
-            env["U2NET_HOME"] = "/content/drive/MyDrive/Jewel_Trellis2_Cache/rembg"
-            env["JEWEL_API_URL"] = API
-            env["JEWEL_BRIDGE_TOKEN"] = BRIDGE_TOKEN
-
-            post_api({"action": "progress", "jobId": job_id, "leaseId": lease_id, "stage": "Running FLUX.2 semi-mount + TRELLIS.2 1024 on Colab L4..."})
-            proc = subprocess.run(
-                [str(PY_BIN), str(TOOLS_DIR / "trellis2_worker.py"), str(work)],
-                capture_output=True, text=True, env=env,
-            )
-            if proc.returncode != 0:
-                err = ""
-                res_file = work / "result.json"
-                if res_file.exists():
-                    try:
-                        rdata = json.loads(res_file.read_text(encoding="utf-8"))
-                        if rdata.get("error"):
-                            err = str(rdata["error"])
-                    except Exception:
-                        pass
-                if not err:
-                    raw_out = (proc.stderr or proc.stdout or "")
-                    lines = [ln.strip() for ln in raw_out.replace("\r", "\n").splitlines() if ln.strip() and "xatlas:" not in ln and "Gathering results" not in ln]
-                    tail = "\n".join(lines[-15:])[-1500:]
-                    err = f"Worker exited with code {proc.returncode}" + (f": {tail}" if tail else " (likely out of GPU/CPU memory during texture baking)")
-                print("Job failed:", err)
-                post_api({"action": "failed", "jobId": job_id, "leaseId": lease_id, "error": err[:2000]})
-                continue
-
-            result = json.loads((work / "result.json").read_text(encoding="utf-8"))
-            glb_file = (work / "metal.glb") if (work / "metal.glb").exists() else (work / "model.glb")
-            glb_bytes = glb_file.read_bytes()
-            sha = hashlib.sha256(glb_bytes).hexdigest()
-
-            chunk_size = 180_000
-            for off in range(0, len(glb_bytes), chunk_size):
-                chunk = glb_bytes[off:off + chunk_size]
-                post_api({
-                    "action": "chunk",
-                    "jobId": job_id,
-                    "leaseId": lease_id,
-                    "offset": off,
-                    "data": base64.b64encode(chunk).decode("ascii"),
-                })
-
-            done_payload = {
-                "action": "complete",
-                "jobId": job_id,
-                "leaseId": lease_id,
-                "sha256": sha,
-                "report": result,
-            }
-            proc_img = work / "processed-0.png"
-            if proc_img.exists():
-                done_payload["processed"] = base64.b64encode(proc_img.read_bytes()).decode("ascii")
-            post_api(done_payload)
-            print(f"<<< Completed job {job_id} ({len(glb_bytes)/1e6:.2f} MB GLB uploaded to Vercel!)")
-        except KeyboardInterrupt:
-            raise
-        except Exception as ex:
-            print("[POLL WARN]", ex)
-            time.sleep(5)
+    proc.wait()
 except KeyboardInterrupt:
-    print("\n⏹ Stopping Jewel Colab L4 worker...")
+    print("\n⏹ Stopping Jewel Warm L4 Daemon...")
+    proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except Exception:
+        proc.kill()
 finally:
     try:
         post_api({"action": "offline", "stage": "Colab L4 turned OFF by user."}, timeout=10)
