@@ -498,23 +498,51 @@ def main() -> None:
 
             save("Post-processing smooth remeshed PBR GLB (o_voxel.postprocess.to_glb)")
             t_post = time.perf_counter()
+            import gc as _gc
+            _gc.collect()
+            torch.cuda.empty_cache()
             mesh.simplify(16777216)
-            glb = o_voxel.postprocess.to_glb(
-                vertices=mesh.vertices,
-                faces=mesh.faces,
-                attr_volume=mesh.attrs,
-                coords=mesh.coords,
-                attr_layout=mesh.layout,
-                voxel_size=mesh.voxel_size,
-                aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
-                decimation_target=int(job.get("decimationTarget", 100000)),
-                texture_size=int(job.get("textureSize", 1024)),
-                remesh=True,
-                remesh_band=1,
-                remesh_project=0,
-                verbose=True,
-            )
+            dec_target = int(job.get("decimationTarget", 100000))
+            tex_size = int(job.get("textureSize", 1024))
+            try:
+                glb = o_voxel.postprocess.to_glb(
+                    vertices=mesh.vertices,
+                    faces=mesh.faces,
+                    attr_volume=mesh.attrs,
+                    coords=mesh.coords,
+                    attr_layout=mesh.layout,
+                    voxel_size=mesh.voxel_size,
+                    aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
+                    decimation_target=dec_target,
+                    texture_size=tex_size,
+                    remesh=True,
+                    remesh_band=1,
+                    remesh_project=0,
+                    verbose=False,
+                )
+            except Exception:
+                _gc.collect()
+                torch.cuda.empty_cache()
+                save("Retrying GLB post-processing at lighter texture/decimation budget...")
+                glb = o_voxel.postprocess.to_glb(
+                    vertices=mesh.vertices,
+                    faces=mesh.faces,
+                    attr_volume=mesh.attrs,
+                    coords=mesh.coords,
+                    attr_layout=mesh.layout,
+                    voxel_size=mesh.voxel_size,
+                    aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
+                    decimation_target=min(dec_target, 60000),
+                    texture_size=min(tex_size, 512),
+                    remesh=True,
+                    remesh_band=1,
+                    remesh_project=0,
+                    verbose=False,
+                )
             glb.export(str(glb_path))
+            del glb, mesh
+            _gc.collect()
+            torch.cuda.empty_cache()
             report["postprocessSeconds"] = round(time.perf_counter() - t_post, 2)
 
             gate2_result = validate_jewelry_mesh_integrity(

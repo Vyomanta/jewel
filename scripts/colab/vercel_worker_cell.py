@@ -148,9 +148,22 @@ try:
                 capture_output=True, text=True, env=env,
             )
             if proc.returncode != 0:
-                err = (proc.stderr or proc.stdout or f"exit {proc.returncode}")[-2000:]
+                err = ""
+                res_file = work / "result.json"
+                if res_file.exists():
+                    try:
+                        rdata = json.loads(res_file.read_text(encoding="utf-8"))
+                        if rdata.get("error"):
+                            err = str(rdata["error"])
+                    except Exception:
+                        pass
+                if not err:
+                    raw_out = (proc.stderr or proc.stdout or "")
+                    lines = [ln.strip() for ln in raw_out.replace("\r", "\n").splitlines() if ln.strip() and "xatlas:" not in ln and "Gathering results" not in ln]
+                    tail = "\n".join(lines[-15:])[-1500:]
+                    err = f"Worker exited with code {proc.returncode}" + (f": {tail}" if tail else " (likely out of GPU/CPU memory during texture baking)")
                 print("Job failed:", err)
-                post_api({"action": "failed", "jobId": job_id, "leaseId": lease_id, "error": err})
+                post_api({"action": "failed", "jobId": job_id, "leaseId": lease_id, "error": err[:2000]})
                 continue
 
             result = json.loads((work / "result.json").read_text(encoding="utf-8"))
