@@ -8,7 +8,7 @@ import SemimountStep from '@/components/SemimountStep';
 import VendorHandoff from '@/components/VendorHandoff';
 import { maskIssue } from '@/lib/mask-quality';
 import { relayMatchesJob, type RelayScope } from '@/lib/relay-queue';
-import { DEFAULT_RING_SIZE_US, RING_SIZES, ringSizeToMm } from '@/lib/reconstruction/ring-calibration';
+import { DEFAULT_CATEGORY_DIMENSIONS_MM, DEFAULT_RING_SIZE_US, RING_SIZES, ringSizeToMm } from '@/lib/reconstruction/ring-calibration';
 
 const MetalViewer = dynamic(() => import('@/components/ModelReview'), {
   ssr: false,
@@ -73,6 +73,7 @@ export default function Page() {
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState('');
   const [ringSizeUs, setRingSizeUs] = useState<number>(DEFAULT_RING_SIZE_US);
+  const [targetDimensionMm, setTargetDimensionMm] = useState<number>(20);
   const [targetMetal, setTargetMetal] = useState<string>('18K Yellow Gold');
 
   const [session, setSession] = useState<LabSession | null>(null);
@@ -387,6 +388,7 @@ export default function Page() {
         body: JSON.stringify({
           ringSizeUs,
           innerDiameterMm: ringSizeToMm(ringSizeUs),
+          ...(session.analysis?.category && session.analysis.category !== 'ring' ? { targetDimensionMm } : {}),
           targetMetal,
         }),
       });
@@ -485,7 +487,7 @@ export default function Page() {
             <section className="panel upload-panel">
               <div className="section-title">
                 <span className="step">01</span>
-                <h2>Ring reference</h2>
+                <h2>Jewelry reference</h2>
               </div>
               <input
                 ref={fileInput}
@@ -516,30 +518,87 @@ export default function Page() {
                     <span className="upload-symbol">
                       <Icon kind="upload" />
                     </span>
-                    <strong>Drop ring photo here</strong>
-                    <span>or click to browse</span>
+                    <strong>Drop jewelry photo here</strong>
+                    <span>Ring, earring, pendant, necklace, bracelet, brooch…</span>
                     <small>JPG, PNG or WebP · up to 10 MB</small>
                   </>
                 )}
               </button>
               {file && <p className="filename">{file.name}</p>}
 
-              <label className="field-label" htmlFor="ring-size">
-                Target Ring Size <span>{ringSizeToMm(ringSizeUs)} mm bore</span>
-              </label>
-              <select
-                id="ring-size"
-                className="mode-select"
-                value={ringSizeUs}
-                disabled={!!busy || running}
-                onChange={e => setRingSizeUs(Number(e.target.value))}
-              >
-                {RING_SIZES.map(r => (
-                  <option key={r.us} value={r.us}>
-                    US {r.us} · EU {r.eu} ({r.innerDiameterMm} mm)
-                  </option>
-                ))}
-              </select>
+              {session?.analysis && (
+                <>
+                  <label className="field-label" htmlFor="jewelry-category">
+                    Detected Category <span>Manual override</span>
+                  </label>
+                  <select
+                    id="jewelry-category"
+                    className="mode-select"
+                    value={session.analysis.category}
+                    disabled={!!busy || running}
+                    onChange={async e => {
+                      const nextCat = e.target.value as NonNullable<LabSession['analysis']>['category'];
+                      const def = DEFAULT_CATEGORY_DIMENSIONS_MM[nextCat];
+                      if (def && nextCat !== 'ring') setTargetDimensionMm(def.defaultMm);
+                      try {
+                        const updated = await api<LabSession>(`/api/sessions/${session.id}`, {
+                          method: 'PATCH',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ category: nextCat }),
+                        });
+                        setSession(updated);
+                      } catch (err) {
+                        setError((err as Error).message);
+                      }
+                    }}
+                  >
+                    {(['ring', 'earring', 'pendant', 'necklace', 'bracelet', 'bangle', 'brooch', 'cufflink', 'other'] as const).map(cat => (
+                      <option key={cat} value={cat}>
+                        {cat.charAt(0).toUpperCase() + cat.slice(1)}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
+
+              {(!session?.analysis || session.analysis.category === 'ring') ? (
+                <>
+                  <label className="field-label" htmlFor="ring-size">
+                    Target Ring Size <span>{ringSizeToMm(ringSizeUs)} mm bore</span>
+                  </label>
+                  <select
+                    id="ring-size"
+                    className="mode-select"
+                    value={ringSizeUs}
+                    disabled={!!busy || running}
+                    onChange={e => setRingSizeUs(Number(e.target.value))}
+                  >
+                    {RING_SIZES.map(r => (
+                      <option key={r.us} value={r.us}>
+                        US {r.us} · EU {r.eu} ({r.innerDiameterMm} mm)
+                      </option>
+                    ))}
+                  </select>
+                </>
+              ) : (
+                <>
+                  <label className="field-label" htmlFor="target-dim-mm">
+                    {DEFAULT_CATEGORY_DIMENSIONS_MM[session.analysis.category]?.label ?? 'Target Size (mm)'}{' '}
+                    <span>{targetDimensionMm} mm</span>
+                  </label>
+                  <input
+                    id="target-dim-mm"
+                    type="number"
+                    className="mode-select"
+                    min={DEFAULT_CATEGORY_DIMENSIONS_MM[session.analysis.category]?.minMm ?? 4}
+                    max={DEFAULT_CATEGORY_DIMENSIONS_MM[session.analysis.category]?.maxMm ?? 500}
+                    step={1}
+                    value={targetDimensionMm}
+                    disabled={!!busy || running}
+                    onChange={e => setTargetDimensionMm(Math.max(4, Number(e.target.value) || 20))}
+                  />
+                </>
+              )}
 
               <label className="field-label" htmlFor="target-metal">
                 Target Metal Alloy <span>For preview &amp; BOM</span>
@@ -590,10 +649,10 @@ export default function Page() {
                 {busy
                   ? 'Starting pipeline…'
                   : session?.analysis
-                    ? 'Ring analyzed ✓'
+                    ? `${session.analysis.category.charAt(0).toUpperCase() + session.analysis.category.slice(1)} analyzed ✓`
                     : autoBuildOnUpload
-                      ? 'Upload & Build 3D Ring'
-                      : 'Analyze ring & stones'}
+                      ? 'Upload & Build 3D Jewelry'
+                      : 'Analyze jewelry & stones'}
                 <span className="arrow">↗</span>
               </button>
               <p className="muted tiny">
@@ -624,9 +683,9 @@ export default function Page() {
             {!analysis ? (
               <section className="empty-state panel">
                 <p className="eyebrow">4-STEP JEWELRY PIPELINE</p>
-                <h2>Upload a ring photo to begin.</h2>
+                <h2>Upload a jewelry photo to begin.</h2>
                 <p>
-                  We detect every gemstone, generate a hollow metal semi-mount, reconstruct the 3D ring on Colab L4, seat customizable CAD diamonds, and export editable `.3dm` / `.step` files for your CAD vendor.
+                  We detect every gemstone across rings, earrings, pendants, necklaces, bracelets, bangles, and brooches, generate a hollow metal semi-mount, reconstruct the 3D piece on Colab L4, seat customizable CAD gemstones, and export editable `.3dm` / `.stl` files for your CAD vendor.
                 </p>
                 <div className="empty-features">
                   <span>Hollow semi-mount metal</span>
@@ -638,7 +697,7 @@ export default function Page() {
               <>
                 <div className="result-heading">
                   <div>
-                    <p className="eyebrow">ACTIVE RING PROJECT</p>
+                    <p className="eyebrow">ACTIVE {analysis.category.toUpperCase()} PROJECT</p>
                     <h2>{analysis.title}</h2>
                     <p>{analysis.summary}</p>
                   </div>
@@ -653,12 +712,12 @@ export default function Page() {
                         <span>gemstones detected</span>
                       </div>
                       <div>
-                        <strong>US {ringSizeUs}</strong>
-                        <span>{ringSizeToMm(ringSizeUs)} mm inner bore</span>
+                        <strong>{analysis.category === 'ring' ? `US ${ringSizeUs}` : `${targetDimensionMm} mm`}</strong>
+                        <span>{analysis.category === 'ring' ? `${ringSizeToMm(ringSizeUs)} mm inner bore` : (DEFAULT_CATEGORY_DIMENSIONS_MM[analysis.category]?.label ?? 'target size')}</span>
                       </div>
                       <div>
                         <strong>{analysis.symmetry?.isBilaterallySymmetric ? 'Symmetric' : 'Custom'}</strong>
-                        <span>{analysis.ring.shankStyle ?? 'ring'} · {analysis.ring.settingType}</span>
+                        <span>{analysis.jewelry?.subType && analysis.jewelry.subType !== 'unknown' ? analysis.jewelry.subType : (analysis.ring.shankStyle ?? analysis.category)} · {analysis.ring.settingType}</span>
                       </div>
                     </div>
 

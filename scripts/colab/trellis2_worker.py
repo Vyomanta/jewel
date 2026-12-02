@@ -40,11 +40,12 @@ from PIL import Image
 
 from trellis2_conditioning import (
     center_pad_rgba,
+    crop_primary_item,
     inspect_glb_mesh,
     rescue_blurry_ring_alpha,
     select_trellis2_pipeline_type,
     strip_bottom_drop_shadow,
-    validate_ring_mesh_integrity,
+    validate_jewelry_mesh_integrity,
 )
 
 
@@ -274,8 +275,13 @@ def main() -> None:
         save("Preparing clean full-jewelry RGBA input")
         t0 = time.perf_counter()
         raw_original = Image.open(root / "original.png")
+        primary_crop_box = job.get("primaryCropBox")
+        if isinstance(primary_crop_box, list) and len(primary_crop_box) == 4:
+            raw_original = crop_primary_item(raw_original, primary_crop_box)
+            raw_original.save(root / "primary-cropped.png")
         original = raw_original
         item_category = str(job.get("category") or "ring").lower()
+        item_subtype = str(job.get("subType") or "").lower()
         if job.get("generateOpenSourceSemimount"):
             t_sm = time.perf_counter()
             flux_model = str(job.get("fluxModelId") or "black-forest-labs/FLUX.2-klein-4B")
@@ -487,7 +493,11 @@ def main() -> None:
             glb.export(str(glb_path))
             report["postprocessSeconds"] = round(time.perf_counter() - t_post, 2)
 
-            gate2_result = validate_ring_mesh_integrity(glb_path, category=item_category)
+            gate2_result = validate_jewelry_mesh_integrity(
+                glb_path,
+                category=item_category,
+                sub_type=item_subtype,
+            )
             mesh_stats = gate2_result["stats"]
             if gate2_result["pass"] or attempt + 1 >= max_gate2_attempts:
                 break

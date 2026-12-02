@@ -163,11 +163,127 @@ export function estimateRingFrame(meshRoot: THREE.Object3D): CanonicalRingFrame 
   };
 }
 
-/** Jacobi eigenvalue solver for a 3x3 symmetric matrix; returns unit eigenvector for smallest eigenvalue. */
+/**
+ * Category-aware canonical 3D frame estimator for ANY jewelry item:
+ * - `ring`: X=shoulder, Y=crown up, Z=finger hole (delegates to estimateRingFrame).
+ * - `bangle` / cuff `bracelet`: wrist-bore axis along Z, focal/clasp up along +Y.
+ * - `pendant` / `earring` / `brooch` / `cufflink` / `necklace` / `tennis` / `other`:
+ *   frontal-plane alignment with thickness along Z, upright/vertical along +Y, width along X.
+ */
+export function estimateJewelryFrame(
+  meshRoot: THREE.Object3D,
+  category: string = 'ring',
+  subType: string = '',
+): CanonicalRingFrame {
+  const cat = (category || 'ring').toLowerCase();
+  const sub = (subType || '').toLowerCase();
+
+  if (cat === 'ring') {
+    return estimateRingFrame(meshRoot);
+  }
+  if (cat === 'bangle' || (cat === 'bracelet' && !['tennis', 'link_bracelet', 'charm_bracelet'].includes(sub))) {
+    return estimateRingFrame(meshRoot);
+  }
+  if (cat === 'earring' && (sub === 'hoop' || sub === 'huggie')) {
+    return estimateRingFrame(meshRoot);
+  }
+
+  // Frontal / Linear jewelry (pendants, studs, drops, chandeliers, brooches, cufflinks, necklaces, tennis bracelets)
+  meshRoot.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(meshRoot);
+  const center = box.getCenter(new THREE.Vector3());
+  const size = box.getSize(new THREE.Vector3());
+  const maxExtent = Math.max(size.x, size.y, size.z, 1e-4);
+
+  const pts: THREE.Vector3[] = [];
+  const tmp = new THREE.Vector3();
+  let totalVerts = 0;
+  meshRoot.traverse(obj => {
+    if (obj instanceof THREE.Mesh && obj.geometry?.attributes?.position) {
+      totalVerts += obj.geometry.attributes.position.count;
+    }
+  });
+  const stride = Math.max(1, Math.floor(totalVerts / 12000));
+  meshRoot.traverse(obj => {
+    if (!(obj instanceof THREE.Mesh) || !obj.geometry?.attributes?.position) return;
+    const pos = obj.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i += stride) {
+      tmp.fromBufferAttribute(pos, i).applyMatrix4(obj.matrixWorld).sub(center);
+      pts.push(tmp.clone());
+    }
+  });
+
+  if (pts.length < 16) {
+    return {
+      center,
+      holeAxis: new THREE.Vector3(0, 0, 1),
+      crownAxis: new THREE.Vector3(0, 1, 0),
+      shoulderAxis: new THREE.Vector3(1, 0, 0),
+      outerRadius: maxExtent * 0.45,
+      maxExtent,
+      toCanonical: new THREE.Matrix4(),
+    };
+  }
+
+  let xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;
+  for (const p of pts) {
+    xx += p.x * p.x; xy += p.x * p.y; xz += p.x * p.z;
+    yy += p.y * p.y; yz += p.y * p.z; zz += p.z * p.z;
+  }
+  const n = pts.length;
+  xx /= n; xy /= n; xz /= n; yy /= n; yz /= n; zz /= n;
+
+  const { minVec, midVec, maxVec } = symmetricEigen3x3(xx, xy, xz, yy, yz, zz);
+  // Thickness axis -> Z (prefer +Z alignment)
+  const holeAxis = minVec.z < 0 ? minVec.clone().negate() : minVec.clone();
+
+  // Wide horizontal pieces (tennis bracelets, collar necklaces, bar pins) keep longest axis on X;
+  // tall pieces (pendants, drops, earrings, brooches) keep longest axis on Y (aligned with world +Y).
+  const isHorizontalLinear =
+    cat === 'necklace' ||
+    cat === 'bracelet' ||
+    sub === 'bar_pin' ||
+    sub === 'tennis' ||
+    sub === 'collar_or_choker';
+
+  const worldUp = new THREE.Vector3(0, 1, 0);
+  let crownAxis: THREE.Vector3;
+  if (isHorizontalLinear) {
+    // Pick whichever of (midVec, maxVec) is closer to world Y as up
+    crownAxis = Math.abs(midVec.dot(worldUp)) >= Math.abs(maxVec.dot(worldUp))
+      ? midVec.clone()
+      : maxVec.clone();
+  } else {
+    // Vertical frontal pieces: pick tallest axis (maxVec) if reasonably vertical, else whichever aligns with world Y
+    crownAxis = Math.abs(maxVec.dot(worldUp)) >= 0.35
+      ? maxVec.clone()
+      : (Math.abs(midVec.dot(worldUp)) >= Math.abs(maxVec.dot(worldUp)) ? midVec.clone() : maxVec.clone());
+  }
+  if (crownAxis.dot(worldUp) < 0) crownAxis.negate();
+
+  // Re-orthogonalize right-handed basis (X=shoulder, Y=crown, Z=front)
+  const shoulderAxis = new THREE.Vector3().crossVectors(crownAxis, holeAxis).normalize();
+  crownAxis = new THREE.Vector3().crossVectors(holeAxis, shoulderAxis).normalize();
+
+  const basis = new THREE.Matrix4().makeBasis(shoulderAxis, crownAxis, holeAxis);
+  const toCanonical = basis.clone().transpose();
+
+  return {
+    center,
+    holeAxis,
+    crownAxis,
+    shoulderAxis,
+    outerRadius: maxExtent * 0.45,
+    maxExtent,
+    toCanonical,
+  };
+}
+
+/** Jacobi eigenvalue solver for a 3x3 symmetric matrix; returns unit eigenvectors sorted ascending (min, mid, max). */
 function symmetricEigen3x3(
   a00: number, a01: number, a02: number,
   a11: number, a12: number, a22: number,
-): { minVec: THREE.Vector3 } {
+): { minVec: THREE.Vector3; midVec: THREE.Vector3; maxVec: THREE.Vector3 } {
   const A = [
     [a00, a01, a02],
     [a01, a11, a12],
@@ -209,11 +325,11 @@ function symmetricEigen3x3(
     }
   }
 
-  const evals = [A[0]![0]!, A[1]![1]!, A[2]![2]!];
-  let minIdx = 0;
-  if (evals[1]! < evals[minIdx]!) minIdx = 1;
-  if (evals[2]! < evals[minIdx]!) minIdx = 2;
-
-  const minVec = new THREE.Vector3(V[0]![minIdx]!, V[1]![minIdx]!, V[2]![minIdx]!).normalize();
-  return { minVec };
+  const order = [0, 1, 2].sort((i, j) => A[i]![i]! - A[j]![j]!);
+  const vecAt = (idx: number) => new THREE.Vector3(V[0]![idx]!, V[1]![idx]!, V[2]![idx]!).normalize();
+  return {
+    minVec: vecAt(order[0]!),
+    midVec: vecAt(order[1]!),
+    maxVec: vecAt(order[2]!),
+  };
 }

@@ -60,31 +60,45 @@ function boxMinSpan(b: Box): number {
   return Math.min(b[2] - b[0], b[3] - b[1]);
 }
 
+function isCenterInsideBox(inner: Box, outer: Box, margin = 25): boolean {
+  const [cx, cy] = boxCenter(inner);
+  return cx >= outer[1] - margin && cx <= outer[3] + margin && cy >= outer[0] - margin && cy <= outer[2] + margin;
+}
+
 /**
  * Decide which regions warrant a Pass 2 high-resolution zoomed crop.
- * Plain 0-stone bands and crisp large solitaires with no dense zones skip Pass 2.
+ * Plain 0-stone pieces and crisp large solitaires with no dense zones skip Pass 2.
+ * When a photo shows a matched pair (e.g. two earrings), focuses crops on the primary item.
  */
 export function selectRefinementRegions(analysis: Analysis): CropRegion[] {
   if (!analysis.quality.suitable) return [];
   const regions: CropRegion[] = [];
+  const primaryBox = analysis.jewelry?.hasPairedItem ? (analysis.photoContext?.ringBox ?? null) : null;
+  const inPrimary = (b: Box) => !primaryBox || isCenterInsideBox(b, primaryBox, 40);
 
   // Prioritize 1 representative motif crop per detected symmetry/repeating pattern first!
-  // Also track which zone types are already covered by pattern replication so we don't burn
-  // extra Gemini calls cropping every repeated petal or mirrored shoulder individually.
   const coveredZoneTypes = new Set<StoneZone['zoneType']>();
   for (const pattern of analysis.patterns ?? []) {
     if (pattern.confidence < 0.55) continue;
+    if (!inPrimary(pattern.motifBox)) continue;
     const cropBox = padBox(pattern.motifBox, 0.16);
     if (regions.some(r => boxIoU(r.cropBox, cropBox) > 0.7)) continue;
     regions.push({ id: pattern.id, label: `Pattern motif: ${pattern.label}`, cropBox });
     if (pattern.type === 'radial' || pattern.type === 'halo_ring') coveredZoneTypes.add('halo');
     if (pattern.type === 'bilateral_mirror') coveredZoneTypes.add('pave_row');
+    if (pattern.type === 'linear_row') {
+      coveredZoneTypes.add('tennis_line');
+      coveredZoneTypes.add('link_row');
+    }
+    if (pattern.type === 'eternity_arc') coveredZoneTypes.add('hoop_arc');
     if (regions.length >= MAX_CROPS) return regions;
   }
 
+  // Prioritize high-detail stone zones (halos, bails, drops, hoop arcs, tennis lines, pavé rows, clusters)
   for (const zone of analysis.stoneZones ?? []) {
     if (zone.estimatedCount <= 0) continue;
     if (coveredZoneTypes.has(zone.zoneType)) continue;
+    if (!inPrimary(zone.box)) continue;
     const cropBox = padBox(zone.box);
     if (regions.some(r => boxIoU(r.cropBox, cropBox) > 0.7)) continue;
     regions.push({ id: zone.id, label: zone.label, zoneType: zone.zoneType, cropBox });
@@ -93,7 +107,7 @@ export function selectRefinementRegions(analysis: Analysis): CropRegion[] {
 
   // Also refine uncertain or contour-less primary stones if budget remains.
   const uncertain = analysis.stones
-    .filter(s => s.confidence < 0.72 || s.contour.length < 3)
+    .filter(s => (s.confidence < 0.72 || s.contour.length < 3) && inPrimary(s.box))
     .sort((a, b) => a.confidence - b.confidence);
 
   for (const stone of uncertain) {

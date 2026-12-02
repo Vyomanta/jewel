@@ -204,3 +204,86 @@ export function calibrateRingToMillimeters(
     calibrationSource,
   };
 }
+
+/** Sensible default physical reference dimensions (mm) per jewelry category when unmeasured. */
+export const DEFAULT_CATEGORY_DIMENSIONS_MM: Record<string, { label: string; defaultMm: number; minMm: number; maxMm: number }> = {
+  ring: { label: 'Inner finger bore (mm)', defaultMm: 17.35, minMm: 13, maxMm: 24 },
+  earring: { label: 'Overall height / drop (mm)', defaultMm: 22, minMm: 4, maxMm: 110 },
+  pendant: { label: 'Overall height incl. bail (mm)', defaultMm: 20, minMm: 6, maxMm: 90 },
+  necklace: { label: 'Focal span / length (mm)', defaultMm: 140, minMm: 20, maxMm: 500 },
+  bracelet: { label: 'Wrist span / length (mm)', defaultMm: 62, minMm: 40, maxMm: 240 },
+  bangle: { label: 'Inner wrist diameter (mm)', defaultMm: 60, minMm: 45, maxMm: 80 },
+  brooch: { label: 'Overall longest span (mm)', defaultMm: 42, minMm: 12, maxMm: 120 },
+  cufflink: { label: 'Face width / height (mm)', defaultMm: 16, minMm: 8, maxMm: 35 },
+  other: { label: 'Overall longest span (mm)', defaultMm: 25, minMm: 5, maxMm: 250 },
+};
+
+/**
+ * Category-aware millimeter calibration into Rhino/MatrixGold world mm:
+ * - `ring`: delegates to inner finger-bore calibration.
+ * - `bangle`: uses inner wrist-bore calibration.
+ * - `pendant` / `earring` / `brooch` / `cufflink` / `necklace` / `bracelet` / `other`:
+ *   scales the canonical mesh's primary extent cleanly to `targetDimensionMm` centered at (0,0,0).
+ */
+export function calibrateJewelryToMillimeters(
+  meshRoot: THREE.Object3D,
+  frame: CanonicalRingFrame,
+  options: { category?: string; targetInnerDiameterMm?: number; targetDimensionMm?: number },
+): RingCalibrationResult {
+  const cat = (options.category || 'ring').toLowerCase();
+  if (cat === 'ring') {
+    return calibrateRingToMillimeters(meshRoot, frame, options.targetInnerDiameterMm ?? 17.35);
+  }
+  if (cat === 'bangle') {
+    const wristMm = options.targetDimensionMm ?? DEFAULT_CATEGORY_DIMENSIONS_MM.bangle!.defaultMm;
+    return calibrateRingToMillimeters(meshRoot, frame, wristMm);
+  }
+
+  meshRoot.updateMatrixWorld(true);
+  const targetMm = options.targetDimensionMm ?? (DEFAULT_CATEGORY_DIMENSIONS_MM[cat]?.defaultMm ?? 25);
+
+  const tmp = new THREE.Vector3();
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  meshRoot.traverse(obj => {
+    if (!(obj instanceof THREE.Mesh) || !obj.geometry?.attributes?.position) return;
+    const pos = obj.geometry.attributes.position;
+    const stride = Math.max(1, Math.floor(pos.count / 4000));
+    for (let i = 0; i < pos.count; i += stride) {
+      tmp.fromBufferAttribute(pos, i).applyMatrix4(obj.matrixWorld).sub(frame.center).applyMatrix4(frame.toCanonical);
+      if (tmp.x < minX) minX = tmp.x;
+      if (tmp.x > maxX) maxX = tmp.x;
+      if (tmp.y < minY) minY = tmp.y;
+      if (tmp.y > maxY) maxY = tmp.y;
+      if (tmp.z < minZ) minZ = tmp.z;
+      if (tmp.z > maxZ) maxZ = tmp.z;
+    }
+  });
+
+  const spanX = Number.isFinite(maxX - minX) ? maxX - minX : frame.maxExtent;
+  const spanY = Number.isFinite(maxY - minY) ? maxY - minY : frame.maxExtent;
+  const spanZ = Number.isFinite(maxZ - minZ) ? maxZ - minZ : frame.maxExtent * 0.3;
+  const refSpanUnits = Math.max(spanX, spanY, frame.maxExtent, 1e-4);
+  const mmPerUnit = targetMm / refSpanUnits;
+
+  const translateToOrigin = new THREE.Matrix4().makeTranslation(-frame.center.x, -frame.center.y, -frame.center.z);
+  const scaleToMm = new THREE.Matrix4().makeScale(mmPerUnit, mmPerUnit, mmPerUnit);
+  const meshToMillimeters = new THREE.Matrix4()
+    .multiply(scaleToMm)
+    .multiply(frame.toCanonical)
+    .multiply(translateToOrigin);
+
+  return {
+    targetInnerDiameterMm: targetMm,
+    ringSizeUs: 0,
+    measuredInnerDiameterUnits: Number(refSpanUnits.toFixed(5)),
+    mmPerUnit: Number(mmPerUnit.toFixed(4)),
+    fingerCenterCanonical: [0, 0, 0],
+    meshToMillimeters,
+    estimatedDimensionsMm: {
+      widthX: Number((spanX * mmPerUnit).toFixed(2)),
+      heightY: Number((spanY * mmPerUnit).toFixed(2)),
+      depthZ: Number((spanZ * mmPerUnit).toFixed(2)),
+    },
+    calibrationSource: 'ring_size_target',
+  };
+}

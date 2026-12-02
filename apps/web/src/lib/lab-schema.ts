@@ -21,10 +21,37 @@ export const ShankStyleSchema = z.enum([
   'eternity', 'open', 'filigree', 'multi_band', 'other', 'unknown',
 ]);
 
+export const JewelryCategorySchema = z.enum([
+  'ring', 'earring', 'pendant', 'necklace', 'bracelet', 'bangle', 'brooch', 'cufflink', 'other',
+]);
+export type JewelryCategory = z.infer<typeof JewelryCategorySchema>;
+
+export const JewelrySubTypeSchema = z.enum([
+  'solitaire', 'halo', 'three_stone', 'eternity', 'band', 'signet', 'cocktail', 'bridal',
+  'stud', 'hoop', 'huggie', 'drop', 'chandelier', 'ear_cuff',
+  'solitaire_pendant', 'halo_pendant', 'locket', 'cross_or_motif',
+  'tennis', 'station', 'collar_or_choker', 'chain_necklace', 'bib',
+  'cuff', 'hinged_bangle', 'link_bracelet', 'charm_bracelet',
+  'floral_brooch', 'bar_pin', 'cufflink_pair', 'other', 'unknown',
+]);
+
+export const JewelryMetaSchema = z.object({
+  subType: JewelrySubTypeSchema.optional(),
+  primaryViewPlane: z.enum(['ring_hoop', 'frontal', 'wrist_hoop', 'linear_chain']).optional(),
+  hasPairedItem: z.boolean().optional(),
+  chainPresent: z.boolean().optional(),
+  bailType: z.string().max(80).nullable().optional(),
+  earringBacking: z.string().max(80).nullable().optional(),
+  claspType: z.string().max(80).nullable().optional(),
+});
+
 export const StoneZoneSchema = z.object({
   id: z.string().min(1).max(40),
   label: z.string().max(120),
-  zoneType: z.enum(['halo', 'pave_row', 'channel', 'cluster', 'eternity', 'hidden_halo', 'other']),
+  zoneType: z.enum([
+    'halo', 'pave_row', 'channel', 'cluster', 'eternity', 'hidden_halo',
+    'bail', 'drop', 'link_row', 'hoop_arc', 'tennis_line', 'other',
+  ]),
   box: BoxSchema,
   estimatedCount: z.number().int().min(0).max(300),
   confidence: z.number().min(0).max(1),
@@ -55,6 +82,7 @@ export const StoneSchema = z.object({
 
 export const PhotoContextSchema = z.object({
   ringBox: BoxSchema.nullable(),
+  itemBoxes: z.array(BoxSchema).max(4).optional(),
   onHand: z.boolean(),
   hasWatermark: z.boolean(),
   clutteredBackground: z.boolean(),
@@ -68,7 +96,8 @@ export const SymmetrySchema = z.object({
 });
 
 export const AnalysisSchema = z.object({
-  category: z.enum(['ring', 'earring', 'pendant', 'necklace', 'bracelet', 'other']),
+  category: JewelryCategorySchema,
+  jewelry: JewelryMetaSchema.optional(),
   title: z.string().max(160),
   summary: z.string().max(1000),
   quality: z.object({ suitable: z.boolean(), reasons: z.array(z.string().max(300)).max(12) }),
@@ -88,7 +117,10 @@ export const AnalysisSchema = z.object({
   parts: z.array(z.object({
     id: z.string().min(1).max(40),
     label: z.string().max(120),
-    type: z.enum(['shank', 'shoulder', 'head', 'gallery', 'prong', 'rail', 'seat', 'decorative', 'curve', 'other']),
+    type: z.enum([
+      'shank', 'shoulder', 'head', 'gallery', 'prong', 'rail', 'seat', 'decorative', 'curve',
+      'bail', 'clasp', 'link', 'post', 'hook', 'hinge', 'chain', 'frame', 'pin', 'other',
+    ]),
     box: BoxSchema,
     curve: z.array(point).max(40),
     confidence: z.number().min(0).max(1),
@@ -122,6 +154,8 @@ export type ProxyParams = {
 export type Job = {
   id: string; sessionId: string; analysisRevision: string;
   category?: Analysis['category'];
+  subType?: string;
+  primaryCropBox?: Box | null;
   enableMeshGate?: boolean;
   autoDispatch?: boolean;
   useSemimount?: boolean;
@@ -137,7 +171,7 @@ export type Job = {
 export type LabSession = {
   id: string; createdAt: string; imageUrl: string; originalUrl: string;
   width: number; height: number; sha256: string; referenceDiameter: number | null;
-  ringSizeUs?: number | null; targetMetal?: string | null;
+  ringSizeUs?: number | null; targetDimensionMm?: number | null; targetMetal?: string | null;
   analysis?: Analysis; analysisRevision?: string; analysisModel?: string;
   semimountUrl?: string; semimountModel?: string; semimountRevision?: string; semimountHint?: string;
   fluxSemimountPrompt?: string; fluxSemimountPromptModel?: string;

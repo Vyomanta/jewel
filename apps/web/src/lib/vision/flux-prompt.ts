@@ -17,6 +17,14 @@ export const SettingArchitectureSchema = z.enum([
   'pave_band',
   'flush_gypsy',
   'plain_metal_band',
+  'pendant_halo_bail',
+  'earring_stud_halo',
+  'earring_drop_dangle',
+  'earring_hoop_pave',
+  'tennis_link_row',
+  'bangle_cuff',
+  'brooch_cluster',
+  'necklace_collar_or_station',
   'mixed',
 ]);
 
@@ -48,13 +56,21 @@ export type FluxPromptUsage = {
 export const FLUX_FAST_MODEL = 'black-forest-labs/FLUX.2-klein-4B';
 export const FLUX_CLUSTER_MODEL = 'black-forest-labs/FLUX.2-klein-base-4B';
 
+const COMPLEX_FLUX_ARCHITECTURES = new Set([
+  'cluster_floral',
+  'earring_drop_dangle',
+  'brooch_cluster',
+  'necklace_collar_or_station',
+  'half_bezel_two_wall',
+]);
+
 /**
- * Automatically route intricate multi-cut floral clusters to the 28-step CFG=4.0
- * base model (proven 9.5/10 hollowing on complex clusters) and standard rings
- * to the fast 4-step distilled model (proven 8.5-9.5/10 in ~22s).
+ * Automatically route intricate multi-cut floral clusters, chandelier drops,
+ * brooches, collar necklaces, and half-bezel settings to the 28-step CFG=4.0
+ * base model and standard pieces to the fast 4-step distilled model (~22s).
  */
 export function selectOptimalFluxModel(spec?: Pick<FluxSemimountSpec, 'settingArchitecture'> | null): string {
-  if (spec?.settingArchitecture === 'cluster_floral') {
+  if (spec?.settingArchitecture && COMPLEX_FLUX_ARCHITECTURES.has(spec.settingArchitecture)) {
     return FLUX_CLUSTER_MODEL;
   }
   return FLUX_FAST_MODEL;
@@ -102,18 +118,35 @@ export function sanitizeFluxPrompt(raw: string): string {
  * Deterministic positive natural-language FLUX.2 prompt synthesized from a
  * structured FluxSemimountSpec (used as a clean fallback or verifier).
  */
-export function composeFluxPromptFromSpec(spec: FluxSemimountSpec, userHint?: string): string {
+export function composeFluxPromptFromSpec(
+  spec: FluxSemimountSpec,
+  userHint?: string,
+  category: Analysis['category'] = 'ring',
+): string {
   const metalPhrase = spec.secondaryMetalColor
     ? `two-tone ${spec.primaryMetalColor} and ${spec.secondaryMetalColor}`
     : spec.primaryMetalColor;
   const finishLabel = spec.metalFinish.replaceAll('_', ' ');
+  const itemLabel = category === 'other' ? 'jewelry piece' : category;
+  const structureAnchor =
+    category === 'ring'
+      ? 'proportions, and open inner finger opening'
+      : category === 'bangle' || category === 'bracelet'
+        ? 'proportions, clasp/hinge details, and open wrist bore'
+        : category === 'pendant'
+          ? 'proportions, exact pendant outline, and upright top bail with any loose hanging neck chain cleanly removed'
+          : category === 'earring'
+            ? 'proportions, exact earring silhouette, and metal post, hook, or hoop hinge'
+            : category === 'necklace'
+              ? 'proportions, articulated metal links/collar profile, and clasp'
+              : 'proportions, sculpted metal frame, and structural backing';
 
   const sentences = [
-    `Edit this photograph of the ${metalPhrase} ring into an empty, stone-free ${finishLabel} ${metalPhrase} semi-mount setting, keeping the exact same camera angle, ring orientation, proportions, and inner finger opening.`,
+    `Edit this photograph of the ${metalPhrase} ${itemLabel} into an empty, stone-free ${finishLabel} ${metalPhrase} semi-mount setting, keeping the exact same camera angle, orientation, ${structureAnchor}.`,
     `Remove ${spec.stonesToRemoveSummary}, revealing ${spec.emptySeatsDescription}.`,
     `Preserve the exact ${spec.headShape}, keeping ${spec.prongAndBezelDetails} completely intact in their original metal colors and positions.`,
     `Preserve the exact ${spec.shankAndShoulderDetails} in its original slim thickness and ${metalPhrase} finish.`,
-    `Present the empty ${metalPhrase} ring cleanly isolated on a bright, pure solid white studio background with soft, even macro jewelry photography lighting and crisp metallic reflections.`,
+    `Present the empty ${metalPhrase} ${itemLabel} cleanly isolated on a bright, pure solid white studio background with soft, even macro jewelry photography lighting and crisp metallic reflections.`,
   ];
 
   if (userHint && userHint.trim().length > 0) {
@@ -123,8 +156,52 @@ export function composeFluxPromptFromSpec(spec: FluxSemimountSpec, userHint?: st
   return sanitizeFluxPrompt(sentences.join(' '));
 }
 
+function buildCategoryFluxGuidance(category: Analysis['category'], analysis?: Analysis): string[] {
+  const sub = analysis?.jewelry?.subType;
+  switch (category) {
+    case 'pendant':
+      return [
+        'CATEGORY RULE (PENDANT — CRITICAL):',
+        '- This is a PENDANT, NOT a ring. Keep the exact pendant silhouette (e.g., cushion/rounded-square/oval/teardrop/heart/cross — keep exact corners and curves) and keep the top bail loop upright.',
+        '- Cleanly remove any thin hanging neck chain or cord so ONLY the empty metal pendant + top bail remains isolated on a pure solid white studio background.',
+        '- Remove the center stone and all halo/bail melee stones, leaving a completely hollow front center basket (white background visible straight through) and precise empty drilled circular seats around the front halo rim and up the front of the bail.',
+      ];
+    case 'necklace':
+      return [
+        'CATEGORY RULE (NECKLACE — CRITICAL):',
+        '- This is a NECKLACE (tennis, collar, choker, bib, or station necklace). Preserve the complete articulated metal link structure, central focal drop/stations, and clasp in their exact curve and alloy color.',
+        '- Remove every diamond and colored gemstone from every link, station, and focal basket, leaving crisp hollow open baskets (pure white studio background visible straight through larger openings) and precise empty drilled seats on pavé links.',
+      ];
+    case 'earring':
+      return [
+        `CATEGORY RULE (EARRING${sub ? ` — ${sub.toUpperCase()}` : ''} — CRITICAL):`,
+        '- This is an EARRING, NOT a ring. Preserve the exact earring silhouette (stud, halo, hoop/huggie, drop, chandelier, or ear cuff) and all metal hardware (post, butterfly back, shepherd hook, leverback, or hoop hinge).',
+        '- Remove all gemstones across every tier, hoop front arc, and stud basket, leaving completely hollow front baskets (white background visible straight through) and precise empty drilled circular seats on pure solid white studio background.',
+      ];
+    case 'bracelet':
+    case 'bangle':
+      return [
+        `CATEGORY RULE (${category.toUpperCase()}${sub ? ` — ${sub.toUpperCase()}` : ''} — CRITICAL):`,
+        `- This is a ${category.toUpperCase()}, NOT a ring. Preserve the exact wrist curve, open inner wrist bore, clasp/hinge hardware, and every articulated link or cuff wall in exact alloy color.`,
+        '- For tennis or link bracelets, replace every stone in the continuous row with an individual hollow four-prong or bezel link basket showing pure white background through each open seat; for pavé bangles/cuffs, leave precise empty drilled seats along the band.',
+      ];
+    case 'brooch':
+    case 'cufflink':
+      return [
+        `CATEGORY RULE (${category.toUpperCase()} — CRITICAL):`,
+        `- This is a ${category.toUpperCase()}. Preserve the full sculpted ornamental metal frame, filigree/leaf/floral contours, and visible pin/toggle hardware in exact alloy color.`,
+        '- Remove all gemstones and pearls, revealing completely hollow open center baskets and precise empty drilled pavé seats across the entire frame on pure solid white studio background.',
+      ];
+    default:
+      return [
+        'CATEGORY RULE (RING):',
+        '- Preserve the exact closed or open ring shank, open inner finger hole, metal thickness, inner hallmarks (if visible), and exact head/halo silhouette.',
+      ];
+  }
+}
+
 /**
- * Build the Gemini Vision instruction that inspects the user's uploaded ring
+ * Build the Gemini Vision instruction that inspects the user's uploaded jewelry
  * photograph and writes a tailored, FLUX.2-klein-optimized natural-language
  * image-editing prompt.
  */
@@ -140,8 +217,11 @@ export function buildVisionToFluxInstruction(analysis?: Analysis, userHint?: str
     if (zones.length > 0) {
       detectedNotes.push(`Detected stone zones: ${zones.join('; ')}.`);
     }
+    if (analysis.jewelry?.subType && analysis.jewelry.subType !== 'unknown') {
+      detectedNotes.push(`Detected jewelry sub-type: ${analysis.jewelry.subType}.`);
+    }
     if (analysis.ring.shankStyle && analysis.ring.shankStyle !== 'unknown') {
-      detectedNotes.push(`Detected shank style: ${analysis.ring.shankStyle}.`);
+      detectedNotes.push(`Detected band/body style: ${analysis.ring.shankStyle}.`);
     }
     if (analysis.ring.settingType && analysis.ring.settingType !== 'unknown') {
       detectedNotes.push(`Detected setting type: ${analysis.ring.settingType}.`);
@@ -151,31 +231,14 @@ export function buildVisionToFluxInstruction(analysis?: Analysis, userHint?: str
     detectedNotes.push(`User refinement note: ${userHint.trim()}`);
   }
 
-  const itemCategory = analysis?.category && analysis.category !== 'other' ? analysis.category : 'ring';
-  const isPendantOrNecklace = itemCategory === 'pendant' || itemCategory === 'necklace';
-  const isEarring = itemCategory === 'earring';
-  const categoryGuidance = isPendantOrNecklace
-    ? [
-        'CATEGORY RULE (PENDANT / NECKLACE — CRITICAL):',
-        '- This is a PENDANT / NECKLACE, NOT a ring. Keep the exact pendant silhouette (e.g., cushion/rounded-square/oval/teardrop halo — do NOT turn a cushion halo into a circle!) and keep the top bail loop upright.',
-        '- Cleanly remove any thin hanging neck chain or cord so ONLY the empty metal pendant + top bail remains isolated on pure solid white studio background.',
-        '- Remove the center stone and all halo/bail melee stones, leaving a completely hollow front center basket (white background visible straight through) and precise empty drilled circular seats around the front halo rim and up the front of the bail.',
-      ]
-    : isEarring
-      ? [
-          'CATEGORY RULE (EARRING — CRITICAL):',
-          '- This is an EARRING, NOT a ring. Preserve the exact earring silhouette (stud/halo/drop/hoop) and exact metal post/hook/clasp.',
-          '- Remove all gemstones leaving completely hollow front baskets (white background visible straight through) and precise empty drilled seats on pure solid white studio background.',
-        ]
-      : [
-          'CATEGORY RULE (RING):',
-          '- Preserve the exact closed ring shank, open inner finger hole, metal thickness, inner hallmarks (if visible), and exact head/halo silhouette.',
-        ];
+  const itemCategory: Analysis['category'] = analysis?.category ?? 'ring';
+  const itemLabel = itemCategory === 'other' ? 'jewelry piece' : itemCategory;
+  const categoryGuidance = buildCategoryFluxGuidance(itemCategory, analysis);
 
   return [
-    `You are an expert jewelry CAD retoucher writing a precision image-editing prompt for the FLUX.2 image-editing model for this ${itemCategory}.`,
-    `The FLUX.2 model will receive TWO inputs: (1) this exact uploaded ${itemCategory} photograph, and (2) the \`fluxEditPrompt\` you write.`,
-    `The goal of FLUX.2 is to produce a NEAT, PHOTOREALISTIC METAL-ONLY SEMI-MOUNT photograph of this exact ${itemCategory} with ALL diamonds and colored gemstones cleanly removed, leaving every metal part (exact alloy color, two-tone contrast, exact halo/cushion/oval silhouette, milgrain, prongs, bezel bars, gallery, bail/shank, and empty recessed pavé seats) 100% intact.`,
+    `You are an expert jewelry CAD retoucher writing a precision image-editing prompt for the FLUX.2 image-editing model for this ${itemLabel}.`,
+    `The FLUX.2 model will receive TWO inputs: (1) this exact uploaded ${itemLabel} photograph, and (2) the \`fluxEditPrompt\` you write.`,
+    `The goal of FLUX.2 is to produce a NEAT, PHOTOREALISTIC METAL-ONLY SEMI-MOUNT photograph of this exact ${itemLabel} with ALL diamonds and colored gemstones cleanly removed, leaving every metal part (exact alloy color, two-tone contrast, exact silhouette, milgrain, prongs, bezel bars, gallery, bail/shank/links/clasp, and empty recessed pavé seats) 100% intact.`,
     '',
     ...categoryGuidance,
     '',

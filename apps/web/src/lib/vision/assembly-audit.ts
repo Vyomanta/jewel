@@ -109,6 +109,7 @@ export async function auditAssembledRender(
   originalPhotoBuffer: Buffer,
   renderedSheetBuffer: Buffer,
   options?: {
+    category?: string;
     targetScore?: number;
     priorAttempts?: PriorRepairAttemptSummary[];
     currentMetalHex?: string;
@@ -153,14 +154,27 @@ export async function auditAssembledRender(
         ]
       : [];
 
+  const itemCat = (options?.category || 'ring').toLowerCase();
+  const itemLabel = itemCat === 'other' ? 'jewelry piece' : itemCat;
+  const integrityPrompt =
+    itemCat === 'ring'
+      ? '4. settingAndProngIntegrity (0..2): Are prongs, halo rims, shank, and the open inner finger hole intact and clean?'
+      : itemCat === 'pendant'
+        ? '4. settingAndProngIntegrity (0..2): Are prongs, halo rim, pendant silhouette, and upright top bail intact and clean?'
+        : itemCat === 'earring'
+          ? '4. settingAndProngIntegrity (0..2): Are prongs, baskets, earring silhouette (stud/hoop/drop), and post/hook/hinge intact and clean?'
+          : itemCat === 'bracelet' || itemCat === 'bangle'
+            ? `4. settingAndProngIntegrity (0..2): Are prongs, articulated links or cuff walls, clasp/hinge, and open wrist bore intact and clean?`
+            : `4. settingAndProngIntegrity (0..2): Are prongs, bezels, metal frame/links, and clasp/pin intact and clean?`;
+
   const instruction = [
-    'You are a strict jewelry CAD quality auditor and auto-repair controller comparing Image 1 (original customer ring photograph) against Image 2 (multi-angle 3D reconstructed ring with seated CAD gemstones).',
+    `You are a strict jewelry CAD quality auditor and auto-repair controller comparing Image 1 (original customer ${itemLabel} photograph) against Image 2 (multi-angle 3D reconstructed ${itemLabel} with seated CAD gemstones).`,
     'Score each of the 5 criteria STRICTLY as 0 (failed), 1 (minor/moderate flaw), or 2 (truly clean & accurate — NEVER award 2 if a visible flaw exists):',
-    '1. overallSilhouetteMatch (0..2): Does the 3D ring shape, head geometry, halo, and shank silhouette match Image 1?',
-    '2. diamondPlacementAccuracy (0..2): Inspect the TOP-DOWN and MACRO closeup tiles carefully! Award 2 ONLY if the center stone fills its basket snugly with ZERO visible gap to the prongs, sits at the right height gripping the prong tips (not recessed below them), and halo/shoulder melee stones fill the rim tightly. If there is ANY visible gap around the center stone, or the center stone sits too low/recessed, or halo stones look too small with excess bare rim, you MUST score <= 1.',
+    `1. overallSilhouetteMatch (0..2): Does the 3D ${itemLabel} shape, head/body geometry, halo, and proportions match Image 1?`,
+    '2. diamondPlacementAccuracy (0..2): Inspect the TOP-DOWN/FRONT and MACRO closeup tiles carefully! Award 2 ONLY if focal stone(s) fill their basket snugly with ZERO visible gap to the prongs/bezel, sit at the right height gripping the prong tips (not recessed below them), and halo/pavé/accent stones fill their seats tightly. If there is ANY visible gap around the focal stone, or it sits too low/recessed, or melee stones look too small with excess bare rim, you MUST score <= 1.',
     '3. metalColorFidelity (0..2): Does the 3D metal color (white/yellow/rose gold or two-tone) match Image 1?',
-    '4. settingAndProngIntegrity (0..2): Are prongs, halo rims, shank, and the open inner finger hole intact and clean?',
-    '5. visualRealismAndPolish (0..2): Compare colored gemstone saturation (e.g. deep pink sapphire vs pale/washed-out pink) and diamond facet crispness against Image 1. If a colored center stone looks noticeably paler or flatter than Image 1, you MUST score <= 1.',
+    integrityPrompt,
+    '5. visualRealismAndPolish (0..2): Compare colored gemstone saturation (e.g. deep pink sapphire vs pale/washed-out pink) and diamond facet crispness against Image 1. If a colored stone looks noticeably paler or flatter than Image 1, you MUST score <= 1.',
     'List any concrete visual defects in `defects` and write a concise 1-2 sentence `summary`.',
     '',
     `CLOSED-LOOP AUTO-REPAIR DIRECTIVES (target score >= ${targetScore}/10):`,

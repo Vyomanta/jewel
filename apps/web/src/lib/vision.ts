@@ -6,7 +6,7 @@ import { hash, readSessionFile, writeSessionFile } from './store';
 import { JewelryBlueprintSchema } from '../../../../packages/blueprint-schema/src/index';
 import { HttpError } from './http';
 import { requestVision, isVisionTimeout } from './vision-request';
-import { buildCropRefinementPrompt, buildWholeRingPrompt } from './vision/prompts';
+import { buildCropRefinementPrompt, buildUniversalJewelryPrompt } from './vision/prompts';
 import {
   CropRefinementResponseSchema,
   extractCropPng,
@@ -80,7 +80,7 @@ export async function analyze(session: LabSession) {
   let activeModel = primaryModel;
   let model = primaryModel;
 
-  // --- Pass 1: Whole-ring structural understanding + hero stones + dense stoneZones ---
+  // --- Pass 1: Universal whole-jewelry structural understanding + hero stones + dense stoneZones ---
   let text: string | undefined;
   try {
     const started = Date.now();
@@ -88,7 +88,7 @@ export async function analyze(session: LabSession) {
       model = attempt > 0 && hasFallbackModel ? fallbackModel : activeModel;
       return ai.models.generateContent({
         model,
-        contents: [{ role: 'user', parts: [{ text: buildWholeRingPrompt(session.referenceDiameter) }, { inlineData: { mimeType: 'image/jpeg', data: pass1Jpeg.toString('base64') } }] }],
+        contents: [{ role: 'user', parts: [{ text: buildUniversalJewelryPrompt(session.targetDimensionMm ?? session.referenceDiameter) }, { inlineData: { mimeType: 'image/jpeg', data: pass1Jpeg.toString('base64') } }] }],
         config: {
           responseMimeType: 'application/json',
           responseJsonSchema: compatibleSchema(z.toJSONSchema(AnalysisSchema)),
@@ -99,7 +99,7 @@ export async function analyze(session: LabSession) {
     }, undefined, { hasFallbackModel });
     activeModel = model; // If Pass 1 fell back on 429, keep Pass 2 on the working fallback model.
     text = response.text;
-    usageLog.push(extractUsage('pass1_whole_ring', model, response, Date.now() - started));
+    usageLog.push(extractUsage('pass1_whole_jewelry', model, response, Date.now() - started));
   } catch (e) {
     const code = (e as { status?: number }).status;
     const diagnostic = {
@@ -186,6 +186,41 @@ function sanitizeRawAnalysis(raw: unknown): unknown {
     return candidate;
   };
 
+  const validCategories = new Set(['ring', 'earring', 'pendant', 'necklace', 'bracelet', 'bangle', 'brooch', 'cufflink', 'other']);
+  const validSubTypes = new Set([
+    'solitaire', 'halo', 'three_stone', 'eternity', 'band', 'signet', 'cocktail', 'bridal',
+    'stud', 'hoop', 'huggie', 'drop', 'chandelier', 'ear_cuff',
+    'solitaire_pendant', 'halo_pendant', 'locket', 'cross_or_motif',
+    'tennis', 'station', 'collar_or_choker', 'chain_necklace', 'bib',
+    'cuff', 'hinged_bangle', 'link_bracelet', 'charm_bracelet',
+    'floral_brooch', 'bar_pin', 'cufflink_pair', 'other', 'unknown',
+  ]);
+  const validViewPlanes = new Set(['ring_hoop', 'frontal', 'wrist_hoop', 'linear_chain']);
+  const validPartTypes = new Set([
+    'shank', 'shoulder', 'head', 'gallery', 'prong', 'rail', 'seat', 'decorative', 'curve',
+    'bail', 'clasp', 'link', 'post', 'hook', 'hinge', 'chain', 'frame', 'pin', 'other',
+  ]);
+  const validZoneTypes = new Set([
+    'halo', 'pave_row', 'channel', 'cluster', 'eternity', 'hidden_halo',
+    'bail', 'drop', 'link_row', 'hoop_arc', 'tennis_line', 'other',
+  ]);
+  const validStoneRoles = new Set(['center', 'halo', 'shoulder', 'pave', 'accent']);
+
+  if (!validCategories.has(String(obj.category))) {
+    obj.category = 'other';
+  }
+  if (obj.jewelry && typeof obj.jewelry === 'object') {
+    const j = obj.jewelry as Record<string, unknown>;
+    obj.jewelry = {
+      subType: validSubTypes.has(String(j.subType)) ? j.subType : 'unknown',
+      primaryViewPlane: validViewPlanes.has(String(j.primaryViewPlane)) ? j.primaryViewPlane : undefined,
+      hasPairedItem: typeof j.hasPairedItem === 'boolean' ? j.hasPairedItem : undefined,
+      chainPresent: typeof j.chainPresent === 'boolean' ? j.chainPresent : undefined,
+      bailType: typeof j.bailType === 'string' ? clampStr(j.bailType, 80) : null,
+      earringBacking: typeof j.earringBacking === 'string' ? clampStr(j.earringBacking, 80) : null,
+      claspType: typeof j.claspType === 'string' ? clampStr(j.claspType, 80) : null,
+    };
+  }
   obj.title = clampStr(obj.title, 160, 'Jewelry item');
   obj.summary = clampStr(obj.summary, 1000, '');
   if (obj.quality && typeof obj.quality === 'object') {
@@ -197,8 +232,12 @@ function sanitizeRawAnalysis(raw: unknown): unknown {
   }
   if (obj.photoContext && typeof obj.photoContext === 'object') {
     const pc = obj.photoContext as Record<string, unknown>;
+    const rawItemBoxes = Array.isArray(pc.itemBoxes)
+      ? pc.itemBoxes.slice(0, 4).map(b => clampBox(b)).filter((b): b is [number, number, number, number] => Boolean(b))
+      : undefined;
     obj.photoContext = {
       ringBox: pc.ringBox ? clampBox(pc.ringBox) : null,
+      ...(rawItemBoxes && rawItemBoxes.length > 0 ? { itemBoxes: rawItemBoxes } : {}),
       onHand: Boolean(pc.onHand),
       hasWatermark: Boolean(pc.hasWatermark),
       clutteredBackground: Boolean(pc.clutteredBackground),
@@ -236,6 +275,7 @@ function sanitizeRawAnalysis(raw: unknown): unknown {
           ...st,
           id: uniqueId(st.id, 'G', idx),
           label: clampStr(st.label, 120, `Stone ${idx + 1}`),
+          role: validStoneRoles.has(String(st.role)) ? st.role : 'accent',
           box,
           contour: clampPoints(st.contour, 40),
           dimensionsMm: {
@@ -260,6 +300,7 @@ function sanitizeRawAnalysis(raw: unknown): unknown {
           ...pt,
           id: uniqueId(pt.id, 'M', idx),
           label: clampStr(pt.label, 120, `Part ${idx + 1}`),
+          type: validPartTypes.has(String(pt.type)) ? pt.type : 'other',
           box,
           curve: clampPoints(pt.curve, 40),
           confidence: clampNum(pt.confidence, 0, 1, 0.7),
@@ -280,6 +321,7 @@ function sanitizeRawAnalysis(raw: unknown): unknown {
           ...zn,
           id: uniqueId(zn.id, 'Z', idx),
           label: clampStr(zn.label, 120, `Zone ${idx + 1}`),
+          zoneType: validZoneTypes.has(String(zn.zoneType)) ? zn.zoneType : 'other',
           box,
           estimatedCount: Math.round(clampNum(zn.estimatedCount, 0, 300, 0)),
           confidence: clampNum(zn.confidence, 0, 1, 0.7),
@@ -387,22 +429,22 @@ function sanitizeRawAnalysis(raw: unknown): unknown {
   }
 
   // Enforce physical-scale honesty and surface clear design warnings.
-  if (!session.referenceDiameter) {
+  if (!session.referenceDiameter && !session.targetDimensionMm) {
     analysis.ring.bandWidthMm = null;
     analysis.ring.bandThicknessMm = null;
     for (const stone of analysis.stones) {
       stone.dimensionsMm = { length: null, width: null, depth: null };
     }
-    analysis.warnings.unshift('Physical size is unknown. Enter a known inner ring diameter for approximate scaled estimates.');
+    const scaleHint = analysis.category === 'ring'
+      ? 'Enter a known inner ring diameter or US size for calibrated mm export.'
+      : `Enter a target ${analysis.category} size in mm for calibrated CAD export.`;
+    analysis.warnings.unshift(`Physical size is unknown. ${scaleHint}`);
   }
   if (analysis.photoContext?.onHand) {
-    analysis.warnings.push('Ring appears photographed on a hand/finger; verify background removal before 3D reconstruction.');
+    analysis.warnings.push(`This ${analysis.category} appears photographed worn/on skin; verify background removal before 3D reconstruction.`);
   }
-  if (analysis.category === 'ring') {
-    analysis.warnings.push('Proxy views use an approximate ring template. Hidden geometry and stone depth are inferred; this is not calibrated multi-view reconstruction.');
-  }
-  if (analysis.category === 'ring' && analysis.stones.length > 1) {
-    analysis.warnings.push('The current proxy supports a center and up to two shoulder mountings. Dense accent settings and complex decorative metal are not recovered; use the metal-only photograph as the first reconstruction test.');
+  if (analysis.jewelry?.hasPairedItem) {
+    analysis.warnings.push('Photograph shows a matched pair; 3D reconstruction isolates the primary piece so you can preview single or mirrored pair.');
   }
   if (analysis.stones.some(s => s.contour.length < 3 || s.confidence < 0.65)) {
     analysis.warnings.push('Some gemstone masks are uncertain. Review them before reconstruction; supporting metal can overlap gemstone regions.');
@@ -412,6 +454,7 @@ function sanitizeRawAnalysis(raw: unknown): unknown {
   await writeSessionFile(session.id, 'analysis.json', JSON.stringify(analysis, null, 2), 'application/json');
   await writeSessionFile(session.id, 'vision-usage.json', JSON.stringify({ recordedAt: new Date().toISOString(), calls: usageLog }, null, 2), 'application/json');
 
+  const blueprintRingParts = new Set(['shank', 'shoulder', 'head', 'gallery', 'prong', 'rail', 'seat', 'decorative']);
   if (analysis.category === 'ring') {
     const evidence = { score: null, source: 'estimated' as const, sourceImageIds: ['reference'], needsReview: true };
     const dim = (value: number | null, basis: 'estimated' | 'manual' | 'unknown' = 'estimated') => ({
@@ -435,7 +478,7 @@ function sanitizeRawAnalysis(raw: unknown): unknown {
         metalType: null,
       },
       metalComponents: analysis.parts
-        .filter(p => !['curve', 'other'].includes(p.type))
+        .filter(p => blueprintRingParts.has(p.type))
         .map(p => ({ id: p.id, type: p.type, geometrySource: 'cad', confidence: { ...evidence, score: p.confidence, source: 'observed' } })),
       gemstones: analysis.stones.map(s => ({
         id: s.id,

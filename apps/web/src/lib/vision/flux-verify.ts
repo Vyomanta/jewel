@@ -79,10 +79,19 @@ export async function verifySemimountImage(
       .toBuffer(),
   ]);
 
-  const isNonRing = category !== 'ring';
-  const criterion4 = isNonRing
-    ? `4. shankAndHoleIntact (0..2): 2 = exact ${category} body/bail/outline silhouette, drilled empty seats, and clean removal of any loose chain/cord match Image 1; 1 = minor seat imperfection or small chain stub; 0 = silhouette distorted (e.g. cushion turned round) or bail/body broken.`
-    : '4. shankAndHoleIntact (0..2): 2 = shank profile, split-shank/shoulders, drilled empty seats, and open inner finger hole match Image 1; 1 = minor seat imperfection; 0 = shank broken or finger hole filled.';
+  const cat = (category || 'ring').toLowerCase();
+  const criterion4 =
+    cat === 'ring'
+      ? '4. shankAndHoleIntact (0..2): 2 = shank profile, split-shank/shoulders, drilled empty seats, and open inner finger hole match Image 1; 1 = minor seat imperfection; 0 = shank broken or finger hole filled.'
+      : cat === 'pendant'
+        ? '4. shankAndHoleIntact (0..2): 2 = exact pendant body silhouette, upright top bail, drilled empty seats, and clean removal of any loose chain/cord match Image 1; 1 = minor seat imperfection or small chain stub; 0 = silhouette distorted (e.g. cushion turned round) or bail broken.'
+        : cat === 'earring'
+          ? '4. shankAndHoleIntact (0..2): 2 = exact earring silhouette (stud/hoop/drop/chandelier), post/hook/hinge hardware, and drilled empty seats match Image 1; 1 = minor hardware or seat imperfection; 0 = drop detached, hoop broken, or silhouette distorted.'
+          : cat === 'bracelet' || cat === 'bangle'
+            ? `4. shankAndHoleIntact (0..2): 2 = exact ${cat} wrist profile, open wrist bore or articulated tennis links, clasp/hinge, and empty stone seats match Image 1; 1 = minor link/seat imperfection; 0 = band broken, links fused into a solid bar, or wrist bore filled.`
+            : cat === 'necklace'
+              ? '4. shankAndHoleIntact (0..2): 2 = exact necklace link/collar curve, focal drop/stations, clasp, and empty stone seats match Image 1; 1 = minor link or seat imperfection; 0 = links broken/melted or silhouette distorted.'
+              : `4. shankAndHoleIntact (0..2): 2 = exact ${cat} sculpted metal frame, backing/pin/toggle, and empty drilled seats match Image 1; 1 = minor seat imperfection; 0 = frame broken or distorted.`;
 
   const instruction = [
     `You are a strict jewelry CAD quality auditor comparing Image 1 (original ${category} photograph) against Image 2 (FLUX.2 generated metal-only semi-mount).`,

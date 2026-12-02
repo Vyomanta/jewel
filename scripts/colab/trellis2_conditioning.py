@@ -178,6 +178,26 @@ def center_pad_rgba(rgba_image: Image.Image, target_size: int = 1024, margin_rat
     return canvas
 
 
+def crop_primary_item(
+    image: Image.Image,
+    crop_box: list[float] | tuple[float, float, float, float],
+    padding_ratio: float = 0.12,
+) -> Image.Image:
+    """Crop to a single primary jewelry item (e.g. one earring from a pair) with clean padding."""
+    w, h = image.size
+    px0, py0, px1, py1 = box_norm_to_xyxy(list(crop_box), w, h)
+    bw, bh = max(1, px1 - px0), max(1, py1 - py0)
+    pad_x = int(round(bw * padding_ratio))
+    pad_y = int(round(bh * padding_ratio))
+    x0 = max(0, px0 - pad_x)
+    y0 = max(0, py0 - pad_y)
+    x1 = min(w, px1 + pad_x)
+    y1 = min(h, py1 + pad_y)
+    if (x1 - x0) < 32 or (y1 - y0) < 32:
+        return image
+    return image.crop((x0, y0, x1, y1))
+
+
 def select_trellis2_pipeline_type(vram_gib: float) -> str:
     """Pick the highest-fidelity TRELLIS.2 cascade that fits available GPU VRAM."""
     if vram_gib >= 20.0:
@@ -223,12 +243,20 @@ def inspect_glb_mesh(glb_path: Path) -> dict[str, Any]:
     }
 
 
-def validate_ring_mesh_integrity(glb_path: Path, min_faces: int = 2000, category: str = "ring") -> dict[str, Any]:
+def validate_jewelry_mesh_integrity(
+    glb_path: Path,
+    min_faces: int = 2000,
+    category: str = "ring",
+    sub_type: str = "",
+    shank_style: str = "",
+) -> dict[str, Any]:
     """
-    Gate 2 Automated 3D Mesh Integrity Check:
+    Gate 2 Automated 3D Mesh Integrity Check (Universal across all jewelry categories):
     - All categories: verifies (1) single intact component (not shattered) and (2) valid finite proportions.
-    - Rings only: also verifies (3) genuine open inner finger bore and (4) 360° closed-hoop continuity
-      (catches broken C-shaped open shanks!).
+    - Rings: verifies (3) genuine open inner finger bore and (4) 360° closed-hoop continuity
+      (automatically exempts intentionally open/bypass cuff rings from the 360° closed hoop check).
+    - Bangles / Closed Bracelets: verifies open inner wrist bore (exempting tennis/link/open cuffs).
+    - Pendants / Earrings / Brooches / Necklaces / Cufflinks: allows thinner profile ratios (>= 0.04).
     """
     import trimesh
 
@@ -237,20 +265,31 @@ def validate_ring_mesh_integrity(glb_path: Path, min_faces: int = 2000, category
     geometries = list(loaded.geometry.values()) if isinstance(loaded, trimesh.Scene) else [loaded]
     all_verts = np.vstack([np.asarray(g.vertices, dtype=np.float64) for g in geometries if len(g.vertices) > 0])
 
+    cat = (category or "ring").lower()
+    sub = (sub_type or "").lower()
+    shank = (shank_style or "").lower()
+
     finite_ok = bool(np.all(np.isfinite(all_verts)))
     ext = np.asarray(stats["extents"], dtype=np.float64)
     max_ext = float(np.max(ext)) if len(ext) == 3 else 0.0
     min_ext = float(np.min(ext)) if len(ext) == 3 else 0.0
-    proportions_ok = bool(finite_ok and stats["faces"] >= min_faces and max_ext > 1e-4 and (min_ext / max_ext) >= 0.08)
+    min_aspect = 0.08 if cat == "ring" else 0.04
+    proportions_ok = bool(
+        finite_ok and stats["faces"] >= min_faces and max_ext > 1e-4 and (min_ext / max_ext) >= min_aspect
+    )
 
-    is_ring = (category or "ring").lower() == "ring"
+    is_ring = cat == "ring"
+    is_open_ring = is_ring and shank in ("open", "bypass")
+    is_closed_bangle = cat == "bangle" or (cat == "bracelet" and sub in ("hinged_bangle", "cuff"))
+    needs_bore_check = is_ring or is_closed_bangle
+    needs_closed_hoop = (is_ring and not is_open_ring) or (cat == "bangle" and sub != "cuff")
+
     core_ratio = 0.0
     has_open_finger_hole = True
     hoop_coverage = 1.0
     closed_hoop_ok = True
 
-    if is_ring:
-        # Finger-hole openness + 360° closed-hoop continuity on the ring plane
+    if needs_bore_check:
         centered = all_verts - all_verts.mean(axis=0, keepdims=True)
         cov = np.cov(centered.T)
         eigvals, eigvecs = np.linalg.eigh(cov)
@@ -267,23 +306,24 @@ def validate_ring_mesh_integrity(glb_path: Path, min_faces: int = 2000, category
         core_ratio = float(np.mean(core_dist < (radius_est * 0.34))) if radius_est > 1e-5 else 1.0
         has_open_finger_hole = bool(core_ratio < 0.015)
 
-        # 24 angular sectors (15° each) around the ring hoop: a broken C-shaped shank leaves >= 1 empty sector
-        ring_mask = core_dist >= (radius_est * 0.30)
-        angles = np.arctan2(dv[ring_mask], du[ring_mask])
-        bins = np.floor(((angles + np.pi) / (2.0 * np.pi)) * 24).astype(int)
-        bins = np.clip(bins, 0, 23)
-        counts = np.bincount(bins, minlength=24)
-        hoop_coverage = float(np.mean(counts > 0))
-        closed_hoop_ok = bool(hoop_coverage >= 0.95)
+        if needs_closed_hoop:
+            ring_mask = core_dist >= (radius_est * 0.30)
+            angles = np.arctan2(dv[ring_mask], du[ring_mask])
+            bins = np.floor(((angles + np.pi) / (2.0 * np.pi)) * 24).astype(int)
+            bins = np.clip(bins, 0, 23)
+            counts = np.bincount(bins, minlength=24)
+            hoop_coverage = float(np.mean(counts > 0))
+            closed_hoop_ok = bool(hoop_coverage >= 0.95)
 
     single_component = bool(stats["components"] == 1)
     defects: list[str] = []
     if not single_component:
-        defects.append(f"Mesh split into {stats['components']} major components (expected 1 intact {category}).")
-    if is_ring and not has_open_finger_hole:
-        defects.append(f"Inner finger bore appears filled or occluded (core vertex ratio {core_ratio:.3f}).")
-    if is_ring and not closed_hoop_ok:
-        defects.append(f"Ring shank is broken open (C-shape gap; 360° hoop coverage {hoop_coverage:.2f}).")
+        defects.append(f"Mesh split into {stats['components']} major components (expected 1 intact {cat}).")
+    if needs_bore_check and not has_open_finger_hole:
+        bore_name = "finger" if is_ring else "wrist"
+        defects.append(f"Inner {bore_name} bore appears filled or occluded (core vertex ratio {core_ratio:.3f}).")
+    if needs_closed_hoop and not closed_hoop_ok:
+        defects.append(f"{cat.capitalize()} band is broken open (C-shape gap; 360° hoop coverage {hoop_coverage:.2f}).")
     if not proportions_ok:
         defects.append(f"Degenerate mesh geometry (faces={stats['faces']}, extents={stats['extents']}).")
 
@@ -291,7 +331,8 @@ def validate_ring_mesh_integrity(glb_path: Path, min_faces: int = 2000, category
     return {
         "pass": passed,
         "checks": {
-            "category": category,
+            "category": cat,
+            "subType": sub,
             "singleComponent": single_component,
             "hasOpenFingerHole": has_open_finger_hole,
             "closedHoopOk": closed_hoop_ok,
@@ -302,3 +343,7 @@ def validate_ring_mesh_integrity(glb_path: Path, min_faces: int = 2000, category
         "defects": defects,
         "stats": stats,
     }
+
+
+# Backward-compatible alias
+validate_ring_mesh_integrity = validate_jewelry_mesh_integrity

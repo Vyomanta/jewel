@@ -930,9 +930,21 @@ export function placeStonesOnRingMesh(
     return guessGemColor(s, analysis.summary);
   };
 
-  // Category-aware Gate 3 dispatch: Pendants, Necklaces & Earrings use frontal-plane (+Z) hollow-seat detection
-  // instead of ring-band hoop/crown geometry (prevents sideways crown seating & upside-down bail flips!).
-  if (analysis.category === 'pendant' || analysis.category === 'necklace' || analysis.category === 'earring') {
+  // Universal Category-Aware Gate 3 Dispatch across all 5 topology strategies:
+  const cat = analysis.category;
+  const sub = analysis.jewelry?.subType ?? '';
+  if (cat === 'bangle' || (cat === 'bracelet' && !['tennis', 'link_bracelet', 'charm_bracelet'].includes(sub)) || (cat === 'earring' && (sub === 'hoop' || sub === 'huggie'))) {
+    return placeStonesOnCurvedArcMesh(meshes, frame, analysis, stones, colorFor, raycaster, emptyDecision);
+  }
+  if (
+    cat === 'necklace' ||
+    cat === 'bracelet' ||
+    (cat === 'earring' && (sub === 'drop' || sub === 'chandelier')) ||
+    (cat === 'brooch' && sub === 'bar_pin')
+  ) {
+    return placeStonesOnLinearOrDropMesh(meshes, frame, analysis, stones, colorFor, raycaster, emptyDecision);
+  }
+  if (cat !== 'ring') {
     return placeStonesOnFrontalJewelryMesh(meshes, frame, analysis, stones, colorFor, raycaster, emptyDecision);
   }
 
@@ -1694,10 +1706,243 @@ function placeStonesOnFrontalJewelryMesh(
     }
   }
 
+  // Bail pavé vertical row (for pendants with a stone-set bail above the halo)
+  const bailZone = (analysis.stoneZones ?? []).find(z => z.zoneType === 'bail');
+  const bailStones = stones.filter(
+    s => s.id !== centerStone.id && (s.role === 'pave' || /bail/i.test(s.label)),
+  );
+  const bailTargetCount = Math.min(8, Math.max(bailStones.length, bailZone?.estimatedCount ?? 0));
+  if (bailTargetCount > 0 && analysis.category === 'pendant') {
+    const bailStartY = cy + innerRy * 1.65;
+    const bailEndY = bbox.max.y - size.y * 0.06;
+    if (bailEndY > bailStartY + size.y * 0.04) {
+      const bailW = Math.min(cw * 0.16, (bailEndY - bailStartY) / Math.max(2, bailTargetCount) * 0.84);
+      const bailD = bailW * 0.6;
+      const rayDir = new THREE.Vector3(0, 0, -frontSign);
+      const startZ = mid.z + frontSign * (size.z * 0.65 + maxExt * 0.4);
+      for (let i = 0; i < bailTargetCount; i++) {
+        const s = bailStones[i];
+        const t = bailTargetCount === 1 ? 0.5 : i / (bailTargetCount - 1);
+        const py = bailStartY + t * (bailEndY - bailStartY);
+        raycaster.set(new THREE.Vector3(cx, py, startZ), rayDir);
+        const hits = raycaster.intersectObjects(meshes, true);
+        if (hits.length === 0) continue;
+        placed.push({
+          id: s ? s.id : `BL_${String(i + 1).padStart(2, '0')}`,
+          role: 'pave',
+          cut: s && s.cut !== 'unknown' ? s.cut : 'round',
+          position: [hits[0]!.point.x, hits[0]!.point.y, hits[0]!.point.z + frontSign * bailD * 0.10],
+          normal: fNorm,
+          width: bailW,
+          length: bailW,
+          depth: bailD,
+          surfaceSnapped: true,
+          color: s ? colorFor(s) : '#f4fbff',
+          placementBasis: 'observed',
+        });
+      }
+    }
+  }
+
+  // General 2D-to-3D frontal surface projection for any remaining unplaced cluster/brooch/accent stones
+  const placedIds = new Set(placed.map(p => p.id));
+  const remaining = stones.filter(s => !placedIds.has(s.id) && s.role !== 'halo');
+  if (remaining.length > 0 && placed.length < 48) {
+    const refBox = analysis.photoContext?.ringBox ?? [50, 50, 950, 950];
+    const refW = Math.max(10, refBox[3] - refBox[1]);
+    const refH = Math.max(10, refBox[2] - refBox[0]);
+    const rayDir = new THREE.Vector3(0, 0, -frontSign);
+    const startZ = mid.z + frontSign * (size.z * 0.65 + maxExt * 0.4);
+    for (const s of remaining.slice(0, 24)) {
+      const sp = boxSpan(s);
+      const nx = (sp.cx - refBox[1]) / refW - 0.5;
+      const ny = 0.5 - (sp.cy - refBox[0]) / refH;
+      const px = mid.x + nx * size.x * 0.92;
+      const py = mid.y + ny * size.y * 0.92;
+      raycaster.set(new THREE.Vector3(px, py, startZ), rayDir);
+      const hits = raycaster.intersectObjects(meshes, true);
+      if (hits.length === 0) continue;
+      const w = Math.max(size.x * 0.05, Math.min(size.x * 0.28, (sp.w / refW) * size.x * 0.92));
+      const l = Math.max(size.y * 0.05, Math.min(size.y * 0.28, (sp.h / refH) * size.y * 0.92));
+      const d = Math.min(w, l) * 0.6;
+      placed.push({
+        id: s.id,
+        role: s.role,
+        cut: s.cut === 'unknown' ? 'round' : s.cut,
+        position: [hits[0]!.point.x, hits[0]!.point.y, hits[0]!.point.z + frontSign * d * 0.08],
+        normal: fNorm,
+        width: w,
+        length: l,
+        depth: d,
+        surfaceSnapped: true,
+        color: colorFor(s),
+        placementBasis: 'observed',
+      });
+    }
+  }
+
   resolveMeleeOverlaps(placed);
   const quality = checkAssemblyQuality(placed, emptyDecision, frontCavities.length);
   return { placed, quality };
 }
+
+/**
+ * Strategy 3: Curved-Arc Placement for Hoop/Huggie Earrings, Bangles & Cuff Bracelets.
+ * Sweeps along the outer/front arc of the hoop/wrist band with radial raycast snapping.
+ */
+function placeStonesOnCurvedArcMesh(
+  meshes: THREE.Object3D[],
+  frame: CanonicalRingFrame,
+  analysis: Analysis,
+  stones: Stone[],
+  colorFor: (s: Stone) => string,
+  raycaster: THREE.Raycaster,
+  emptyDecision: SymmetryDecision,
+): { placed: PlacedStone3D[]; quality: AssemblyQualityReport } {
+  const placed: PlacedStone3D[] = [];
+  const bbox = new THREE.Box3();
+  for (const m of meshes) bbox.expandByObject(m);
+  const size = bbox.getSize(new THREE.Vector3());
+  const mid = bbox.getCenter(new THREE.Vector3());
+  const R = Math.max(frame.outerRadius, Math.max(size.x, size.y) * 0.42);
+  const bandW = Math.max(size.z * 0.65, R * 0.14);
+
+  const arcZone = (analysis.stoneZones ?? []).find(z => ['hoop_arc', 'eternity', 'pave_row', 'channel'].includes(z.zoneType));
+  const targetCount = Math.min(40, Math.max(stones.length, arcZone?.estimatedCount ?? 0));
+  const isFull = /full|360|eternity/i.test(`${analysis.title} ${analysis.summary}`) || targetCount >= 24;
+  const totalArc = isFull ? Math.PI * 2 : Math.PI * 1.15;
+  const meleeW = Math.min(bandW * 0.78, ((totalArc * R) / Math.max(4, targetCount)) * 0.86);
+  const meleeD = meleeW * 0.6;
+
+  for (let i = 0; i < targetCount; i++) {
+    const s = stones[i];
+    const theta = isFull
+      ? (i / targetCount) * Math.PI * 2
+      : -totalArc / 2 + (targetCount > 1 ? (i / (targetCount - 1)) * totalArc : 0);
+    const dir = new THREE.Vector3(Math.sin(theta), Math.cos(theta), 0).normalize();
+    const snap = snapToSurfaceAt(raycaster, meshes, dir, mid, R, frame.maxExtent, -meleeD * 0.04);
+    if (!snap.snapped) continue;
+    placed.push({
+      id: s ? s.id : `ARC_${String(i + 1).padStart(2, '0')}`,
+      role: s ? s.role : 'pave',
+      cut: s && s.cut !== 'unknown' ? s.cut : 'round',
+      position: [snap.pos.x, snap.pos.y, snap.pos.z],
+      normal: [snap.normal.x, snap.normal.y, snap.normal.z],
+      width: meleeW,
+      length: meleeW,
+      depth: meleeD,
+      surfaceSnapped: true,
+      color: s ? colorFor(s) : '#f4fbff',
+      placementBasis: 'observed',
+    });
+  }
+
+  resolveMeleeOverlaps(placed);
+  return { placed, quality: checkAssemblyQuality(placed, emptyDecision) };
+}
+
+/**
+ * Strategy 4: Linear / Multi-Tier Placement for Drop/Chandelier Earrings,
+ * Tennis Bracelets, Necklaces (Tennis/Collar/Station), and Bar Pins.
+ * Uses 2D-to-3D frontal correspondence with raycast surface snapping.
+ */
+function placeStonesOnLinearOrDropMesh(
+  meshes: THREE.Object3D[],
+  frame: CanonicalRingFrame,
+  analysis: Analysis,
+  stones: Stone[],
+  colorFor: (s: Stone) => string,
+  raycaster: THREE.Raycaster,
+  emptyDecision: SymmetryDecision,
+): { placed: PlacedStone3D[]; quality: AssemblyQualityReport } {
+  const placed: PlacedStone3D[] = [];
+  const bbox = new THREE.Box3();
+  for (const m of meshes) bbox.expandByObject(m);
+  const size = bbox.getSize(new THREE.Vector3());
+  const mid = bbox.getCenter(new THREE.Vector3());
+  const maxExt = Math.max(size.x, size.y, size.z, frame.maxExtent, 1e-3);
+
+  const fNorm: [number, number, number] = [0, 0, 1];
+  const rayDir = new THREE.Vector3(0, 0, -1);
+  const startZ = mid.z + size.z * 0.65 + maxExt * 0.4;
+
+  const refBox = analysis.photoContext?.ringBox ?? [50, 50, 950, 950];
+  const refW = Math.max(10, refBox[3] - refBox[1]);
+  const refH = Math.max(10, refBox[2] - refBox[0]);
+
+  const maxStoneSpan = stones.length >= 6 ? maxExt * 0.13 : maxExt * 0.24;
+
+  // Snap each detected stone using normalized 2D->3D correspondence onto the front surface
+  for (const s of stones.slice(0, 64)) {
+    const sp = boxSpan(s);
+    const nx = (sp.cx - refBox[1]) / refW - 0.5;
+    const ny = 0.5 - (sp.cy - refBox[0]) / refH;
+    const px = mid.x + nx * size.x * 0.94;
+    const py = mid.y + ny * size.y * 0.94;
+    raycaster.set(new THREE.Vector3(px, py, startZ), rayDir);
+    let hits = raycaster.intersectObjects(meshes, true);
+    if (hits.length === 0) {
+      // Try opposite face if mesh front is -Z
+      raycaster.set(new THREE.Vector3(px, py, mid.z - size.z * 0.65 - maxExt * 0.4), new THREE.Vector3(0, 0, 1));
+      hits = raycaster.intersectObjects(meshes, true);
+    }
+    if (hits.length === 0) continue;
+    const w = Math.max(maxExt * 0.025, Math.min(maxStoneSpan, (sp.w / refW) * size.x * 0.92));
+    const l = Math.max(maxExt * 0.025, Math.min(maxStoneSpan, (sp.h / refH) * size.y * 0.92));
+    const d = Math.min(w, l) * 0.6;
+    const sign = hits[0]!.point.z >= mid.z ? 1 : -1;
+    placed.push({
+      id: s.id,
+      role: s.role,
+      cut: s.cut === 'unknown' ? 'round' : s.cut,
+      position: [hits[0]!.point.x, hits[0]!.point.y, hits[0]!.point.z + sign * d * 0.08],
+      normal: [0, 0, sign],
+      width: w,
+      length: l,
+      depth: d,
+      surfaceSnapped: true,
+      color: colorFor(s),
+      placementBasis: 'observed',
+    });
+  }
+
+  // Fallback: if 2D bounding boxes missed thin links on a tennis/line piece, sweep along the primary axis
+  if (placed.length === 0 && stones.length > 0) {
+    const isHorizontal = size.x >= size.y;
+    const count = Math.min(32, stones.length);
+    const span = (isHorizontal ? size.x : size.y) * 0.84;
+    const w = Math.min(maxExt * 0.14, (span / Math.max(2, count)) * 0.85);
+    const d = w * 0.6;
+    for (let i = 0; i < count; i++) {
+      const s = stones[i]!;
+      const t = count === 1 ? 0 : (i / (count - 1)) - 0.5;
+      const px = isHorizontal ? mid.x + t * span : mid.x;
+      const py = isHorizontal ? mid.y : mid.y - t * span;
+      raycaster.set(new THREE.Vector3(px, py, startZ), rayDir);
+      const hits = raycaster.intersectObjects(meshes, true);
+      if (hits.length === 0) continue;
+      placed.push({
+        id: s.id,
+        role: s.role,
+        cut: s.cut === 'unknown' ? 'round' : s.cut,
+        position: [hits[0]!.point.x, hits[0]!.point.y, hits[0]!.point.z + d * 0.08],
+        normal: fNorm,
+        width: w,
+        length: w,
+        depth: d,
+        surfaceSnapped: true,
+        color: colorFor(s),
+        placementBasis: 'observed',
+      });
+    }
+  }
+
+  resolveMeleeOverlaps(placed);
+  return { placed, quality: checkAssemblyQuality(placed, emptyDecision) };
+}
+
+/** Universal alias for placeStonesOnRingMesh (handles all jewelry categories). */
+export const placeStonesOnJewelryMesh = placeStonesOnRingMesh;
 
 /** Gently shrink colliding melee stones (halo/pave) so adjacent stones never intersect. */
 export function resolveMeleeOverlaps(placed: PlacedStone3D[]): void {

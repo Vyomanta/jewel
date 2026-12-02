@@ -8,6 +8,7 @@ export const runtime = 'nodejs';
 const RequestSchema = z.object({
   ringSizeUs: z.number().min(3).max(15).default(7),
   innerDiameterMm: z.number().min(12).max(26).default(17.35),
+  targetDimensionMm: z.number().min(4).max(500).optional(),
   targetMetal: z.string().min(2).max(60).default('18K Yellow Gold'),
 });
 
@@ -31,6 +32,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
       stones,
       ringSizeUs: data.ringSizeUs,
       innerDiameterMm: data.innerDiameterMm,
+      ...(data.targetDimensionMm ? { targetDimensionMm: data.targetDimensionMm } : {}),
       targetMetal: data.targetMetal,
     });
 

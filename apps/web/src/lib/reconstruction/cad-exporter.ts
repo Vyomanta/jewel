@@ -4,12 +4,12 @@ import { zipSync, strToU8 } from 'fflate';
 import rhino3dm from 'rhino3dm';
 import type { Analysis, Stone } from '../lab-schema';
 import { gemstoneTriangles } from '../assembly';
-import { estimateRingFrame } from './ring-frame';
+import { estimateJewelryFrame } from './ring-frame';
 import {
-  calibrateRingToMillimeters,
+  calibrateJewelryToMillimeters,
   estimateMetalWeights,
 } from './ring-calibration';
-import { placeStonesOnRingMesh } from './stone-placement';
+import { placeStonesOnJewelryMesh } from './stone-placement';
 
 type Rhino3dmModule = Awaited<ReturnType<typeof rhino3dm>>;
 
@@ -189,6 +189,7 @@ export type VendorCadExportInput = {
   stones: Stone[];
   ringSizeUs: number;
   innerDiameterMm: number;
+  targetDimensionMm?: number;
   targetMetal: string;
 };
 
@@ -206,9 +207,15 @@ export type VendorCadExportResult = {
 export async function exportVendorCadPackage(input: VendorCadExportInput): Promise<VendorCadExportResult> {
   const rhino = await getRhino();
 
-  // 1. Canonical alignment + millimeter Ring Rail calibration
-  const frame = estimateRingFrame(input.metalGroup);
-  const cal = calibrateRingToMillimeters(input.metalGroup, frame, input.innerDiameterMm);
+  // 1. Category-aware canonical alignment + millimeter calibration
+  const itemCategory = input.analysis?.category ?? 'ring';
+  const itemSubType = input.analysis?.jewelry?.subType ?? '';
+  const frame = estimateJewelryFrame(input.metalGroup, itemCategory, itemSubType);
+  const cal = calibrateJewelryToMillimeters(input.metalGroup, frame, {
+    category: itemCategory,
+    targetInnerDiameterMm: input.innerDiameterMm,
+    ...(input.targetDimensionMm ? { targetDimensionMm: input.targetDimensionMm } : {}),
+  });
   const { geometry: metalGeoMm, volumeMm3, faceCount } = mergeGroupGeometries(
     input.metalGroup,
     cal.meshToMillimeters,
@@ -244,30 +251,43 @@ export async function exportVendorCadPackage(input: VendorCadExportInput): Promi
   const lCutters = makeLayer('03_Gem_Cutters', 200, 40, 200, false, true);
   const lRef = makeLayer('04_Reference_Mesh', 140, 140, 140, false, true);
 
-  // Layer 00: Exact NURBS Ring Rail Circle (XY plane, center 0,0,0, radius = innerDiameterMm / 2)
-  const railCircle = new rhino.Circle(input.innerDiameterMm / 2);
-  const railCurve = railCircle.toNurbsCurve();
-  const railAttr = new rhino.ObjectAttributes();
-  railAttr.layerIndex = lConst;
-  railAttr.name = `Ring_Rail_US${input.ringSizeUs}_${input.innerDiameterMm.toFixed(2)}mm`;
-  railAttr.setUserString('ring_size_us', String(input.ringSizeUs));
-  railAttr.setUserString('inner_diameter_mm', input.innerDiameterMm.toFixed(2));
-  doc.objects().addCurve(railCurve, railAttr);
-  freeWasm(railCurve);
-  freeWasm(railAttr);
+  // Layer 00: Category-appropriate NURBS construction reference geometry
+  if (itemCategory === 'ring' || itemCategory === 'bangle') {
+    const boreMm = itemCategory === 'ring' ? input.innerDiameterMm : cal.targetInnerDiameterMm;
+    const railCircle = new rhino.Circle(boreMm / 2);
+    const railCurve = railCircle.toNurbsCurve();
+    const railAttr = new rhino.ObjectAttributes();
+    railAttr.layerIndex = lConst;
+    railAttr.name = itemCategory === 'ring'
+      ? `Ring_Rail_US${input.ringSizeUs}_${boreMm.toFixed(2)}mm`
+      : `Wrist_Bore_${boreMm.toFixed(2)}mm`;
+    if (itemCategory === 'ring') railAttr.setUserString('ring_size_us', String(input.ringSizeUs));
+    railAttr.setUserString('inner_diameter_mm', boreMm.toFixed(2));
+    doc.objects().addCurve(railCurve, railAttr);
+    freeWasm(railCurve);
+    freeWasm(railAttr);
+  } else {
+    const refAxisAttr = new rhino.ObjectAttributes();
+    refAxisAttr.layerIndex = lConst;
+    refAxisAttr.name = `${itemCategory}_Frontal_Axis_Z`;
+    doc.objects().addLine([0, 0, -Math.max(10, cal.estimatedDimensionsMm.depthZ)], [0, 0, Math.max(10, cal.estimatedDimensionsMm.depthZ)], refAxisAttr);
+    freeWasm(refAxisAttr);
+  }
 
   // Layer 00: Symmetry Axis Line
   const symAttr = new rhino.ObjectAttributes();
   symAttr.layerIndex = lConst;
   symAttr.name = 'Symmetry_Axis_Y';
-  doc.objects().addLine([0, -15, 0], [0, 24, 0], symAttr);
+  const ySpan = Math.max(18, cal.estimatedDimensionsMm.heightY * 0.75);
+  doc.objects().addLine([0, -ySpan, 0], [0, ySpan, 0], symAttr);
   freeWasm(symAttr);
 
   // Layer 01: Editable Metal Body (mm)
   const metalRMesh = addThreeGeometryToRhinoMesh(rhino, metalGeoMm);
   const metalAttr = new rhino.ObjectAttributes();
   metalAttr.layerIndex = lMetal;
-  metalAttr.name = 'Ring_Metal_Body_mm';
+  metalAttr.name = `${itemCategory}_Metal_Body_mm`;
+  metalAttr.setUserString('category', itemCategory);
   metalAttr.setUserString('target_alloy', input.targetMetal);
   metalAttr.setUserString('volume_mm3', volumeMm3.toFixed(1));
   metalAttr.setUserString('rhino_tip', 'Run QuadRemesh -> ToSubD -> ToNURBS for native NURBS editing');
@@ -283,12 +303,12 @@ export async function exportVendorCadPackage(input: VendorCadExportInput): Promi
   freeWasm(metalRMesh);
 
   // Layer 02 & 03: Independent Faceted CAD Gemstones + Paired +0.08 mm Boolean Seat Cutters
-  // Use surface-snapped 3D raycast placement in millimeter coordinates when full analysis is provided.
+  // Use category-aware surface-snapped 3D raycast placement in millimeter coordinates when full analysis is provided.
   const mmMeshGroup = new THREE.Group();
   mmMeshGroup.add(new THREE.Mesh(metalGeoMm));
   mmMeshGroup.updateMatrixWorld(true);
   const placedInMm = input.analysis && input.analysis.stones.length > 0
-    ? placeStonesOnRingMesh(mmMeshGroup, estimateRingFrame(mmMeshGroup), input.analysis).placed
+    ? placeStonesOnJewelryMesh(mmMeshGroup, estimateJewelryFrame(mmMeshGroup, itemCategory, itemSubType), input.analysis).placed
     : [];
 
   const stoneBom: Array<Record<string, unknown>> = [];

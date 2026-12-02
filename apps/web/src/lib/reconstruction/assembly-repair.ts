@@ -106,7 +106,12 @@ export function applyRepairDirectivesToPlacement(
         appliedChanges.push(`centerShiftX=${(directives.centerShiftXFactor * 100).toFixed(0)}%`);
       }
       if (Math.abs(directives.centerShiftZFactor) >= 0.01) {
-        stone.position[2] += stone.length * directives.centerShiftZFactor;
+        // For frontal jewelry (normal along ±Z), secondary in-plane axis is Y; for rings (normal along +Y), it is Z.
+        if (Math.abs(nz) >= 0.7) {
+          stone.position[1] += stone.length * directives.centerShiftZFactor;
+        } else {
+          stone.position[2] += stone.length * directives.centerShiftZFactor;
+        }
         appliedChanges.push(`centerShiftZ=${(directives.centerShiftZFactor * 100).toFixed(0)}%`);
       }
       if (directives.centerColorHex && directives.centerColorHex !== stone.color.toLowerCase()) {
