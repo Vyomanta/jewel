@@ -496,11 +496,14 @@ def main() -> None:
                 gate2Attempts=attempt + 1,
             )
 
-            # CRITICAL: Offload TRELLIS.2 (4B weights, ~15 GiB VRAM) off the GPU BEFORE o_voxel.postprocess.to_glb()
-            # so nvdiffrast / xatlas texture baking has full L4 VRAM and never OOM-crashes after xatlas 100%!
-            save("Offloading TRELLIS.2 from GPU & baking smooth PBR GLB (o_voxel.postprocess.to_glb)")
+            # CRITICAL: Offload TRELLIS.2 off the GPU BEFORE o_voxel.postprocess.to_glb()
+            # AND run to_glb inside a crash-isolated child process so a C++ SIGSEGV/SIGKILL
+            # inside xatlas/nvdiffrast NEVER kills the worker — if it crashes, we automatically
+            # fall back to a clean trimesh GLB export of the exact TRELLIS.2 mesh!
+            save("Baking smooth PBR GLB (crash-isolated o_voxel.postprocess.to_glb)")
             t_post = time.perf_counter()
             import gc as _gc
+            import multiprocessing as _mp
             try:
                 pipeline.cpu()
             except Exception:
@@ -508,45 +511,58 @@ def main() -> None:
             _gc.collect()
             torch.cuda.empty_cache()
             mesh.simplify(16777216)
-            dec_target = int(job.get("decimationTarget", 100000))
+
+            # Save raw mesh tensors on CPU so we always have a guaranteed fallback if xatlas/nvdiffrast crashes
+            raw_verts_np = mesh.vertices.detach().cpu().numpy()
+            raw_faces_np = mesh.faces.detach().cpu().numpy()
+
+            dec_target = int(job.get("decimationTarget", 60000))
             tex_size = int(job.get("textureSize", 1024))
-            try:
-                glb = o_voxel.postprocess.to_glb(
-                    vertices=mesh.vertices,
-                    faces=mesh.faces,
-                    attr_volume=mesh.attrs,
-                    coords=mesh.coords,
-                    attr_layout=mesh.layout,
-                    voxel_size=mesh.voxel_size,
-                    aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
-                    decimation_target=dec_target,
-                    texture_size=tex_size,
-                    remesh=True,
-                    remesh_band=1,
-                    remesh_project=0,
-                    verbose=False,
-                )
-            except Exception:
+
+            def _run_to_glb_isolated(d_target: int, t_size: int, use_remesh: bool) -> int:
+                """Run o_voxel.postprocess.to_glb in a forked/spawned guard so C++ signals are catchable."""
+                ctx = _mp.get_context("fork")
+                def _child() -> None:
+                    g = o_voxel.postprocess.to_glb(
+                        vertices=mesh.vertices,
+                        faces=mesh.faces,
+                        attr_volume=mesh.attrs,
+                        coords=mesh.coords,
+                        attr_layout=mesh.layout,
+                        voxel_size=mesh.voxel_size,
+                        aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
+                        decimation_target=d_target,
+                        texture_size=t_size,
+                        remesh=use_remesh,
+                        remesh_band=1,
+                        remesh_project=0,
+                        verbose=False,
+                    )
+                    g.export(str(glb_path))
+                p = ctx.Process(target=_child)
+                p.start()
+                p.join(timeout=240)
+                if p.is_alive():
+                    p.kill()
+                    p.join()
+                    return -99
+                return int(p.exitcode if p.exitcode is not None else -1)
+
+            rc = _run_to_glb_isolated(dec_target, tex_size, True)
+            if rc != 0 or not glb_path.is_file() or glb_path.stat().st_size < 1000:
+                save(f"o_voxel to_glb exited with code {rc}; retrying lighter 40k/512 bake...")
                 _gc.collect()
                 torch.cuda.empty_cache()
-                save("Retrying GLB post-processing at lighter texture/decimation budget...")
-                glb = o_voxel.postprocess.to_glb(
-                    vertices=mesh.vertices,
-                    faces=mesh.faces,
-                    attr_volume=mesh.attrs,
-                    coords=mesh.coords,
-                    attr_layout=mesh.layout,
-                    voxel_size=mesh.voxel_size,
-                    aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
-                    decimation_target=min(dec_target, 60000),
-                    texture_size=min(tex_size, 512),
-                    remesh=True,
-                    remesh_band=1,
-                    remesh_project=0,
-                    verbose=False,
-                )
-            glb.export(str(glb_path))
-            del glb, mesh
+                rc = _run_to_glb_isolated(min(dec_target, 40000), 512, False)
+
+            if rc != 0 or not glb_path.is_file() or glb_path.stat().st_size < 1000:
+                save(f"o_voxel to_glb C++ bake failed (code {rc}); exporting direct smooth trimesh GLB fallback...")
+                import trimesh as _trimesh
+                tm = _trimesh.Trimesh(vertices=raw_verts_np, faces=raw_faces_np, process=True)
+                tm.export(str(glb_path))
+                report["postprocessFallback"] = f"trimesh_direct_after_rc_{rc}"
+
+            del mesh, raw_verts_np, raw_faces_np
             _gc.collect()
             torch.cuda.empty_cache()
             report["postprocessSeconds"] = round(time.perf_counter() - t_post, 2)
