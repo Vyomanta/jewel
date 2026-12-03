@@ -26,8 +26,9 @@ export async function auditColabSemimount(job: Job, session: LabSession, payload
   if (!digest || (payload.sha256 && payload.sha256 !== digest))
     throw new HttpError('Missing semi-mount image or mismatched checksum.', 400);
   const sameImage = previous?.inputHash === digest;
-  const attempt = sameImage ? previous.attempt : (previous?.attempt ?? 0) + 1;
-  if (attempt > 3) throw new HttpError('Step 3 reached its three-image limit.', 409);
+  const repaired = job.residualRepair?.status==='passed' && previous?.attempt===4 && previous.status==='passed';
+  const attempt = repaired ? 4 : sameImage ? previous.attempt : (previous?.attempt ?? 0) + 1;
+  if (attempt > 3 && !repaired) throw new HttpError('Step 3 reached its three-image limit.', 409);
   const verdictFile = `gate1-verify-${job.id}-${attempt}.json`;
   if (sameImage && previous.status === 'checking' && Date.now() - Date.parse(previous.checkedAt) < 300_000)
     return {pending:true};
@@ -49,6 +50,16 @@ export async function auditColabSemimount(job: Job, session: LabSession, payload
   if (hash(image) !== digest) throw new HttpError('Semi-mount upload checksum mismatch.', 400);
   const meta = await sharp(image, {limitInputPixels: 25_000_000}).metadata().catch(() => null);
   if (meta?.format !== 'png') throw new HttpError('The semi-mount candidate must be a readable PNG.', 422);
+  if(repaired){
+    // Pillow can encode the same pixels into a different PNG on the worker.
+    const accepted=await readSessionFile(session.id,`accepted-semimount-${job.id}.png`);
+    const decoded=(b:Buffer)=>sharp(b,{limitInputPixels:4_194_304}).toColourspace('srgb').ensureAlpha().raw().toBuffer({resolveWithObject:true});
+    const [a,b]=await Promise.all([decoded(accepted),decoded(image)]);
+    if(hash(accepted)!==previous.inputHash||a.info.width!==b.info.width||a.info.height!==b.info.height||!a.data.equals(b.data))
+      throw new HttpError('Worker input differs from the verified seat repair.',409);
+    await Promise.all(parts.map(key=>deleteStoreFile(key).catch(()=>{})));
+    return {ok:true,verdict:JSON.parse((await readSessionFile(session.id,verdictFile)).toString()) as SemimountVerificationResult};
+  }
   const prompt = payload.prompt ?? job.semimountPrompt ?? '';
   await writeSessionFile(session.id, proof, image, 'image/png');
   const original = await primaryEvidence(session, await readSessionFile(session.id, 'reference.png'));

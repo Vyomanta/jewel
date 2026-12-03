@@ -1,5 +1,11 @@
 import type {Job} from './lab-schema';
 export type RelayScope={jobId?:string;sessionId?:string};
+export function canInspectResiduals(job:Job){
+  const gate=job.gates?.semimount,repair=job.residualRepair;
+  return job.status==='failed' && job.generateOpenSourceSemimount===true && gate?.attempt===3 && gate.status==='failed' &&
+    gate.defects.some(d=>/diamond|gemstone|faceted|residual stone/i.test(d)) &&
+    (!repair || repair.status==='inconclusive' || (repair.status==='checking'&&Date.now()-Date.parse(repair.startedAt)>310_000));
+}
 export function relayMatchesJob(scope:RelayScope|undefined|null,job:Pick<Job,'id'|'sessionId'|'autoDispatch'>|null){
   if(job?.autoDispatch===false&&!scope?.jobId&&!scope?.sessionId)return false;
   return !job||!scope||((!scope.jobId||scope.jobId===job.id)&&(!scope.sessionId||scope.sessionId===job.sessionId));

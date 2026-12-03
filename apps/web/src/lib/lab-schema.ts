@@ -158,6 +158,10 @@ export type Job = {
   verifiedAssemblyHash?: string;
   recoveryCount?: number;
   semimountRecoveryCount?: number;
+  residualRepair?: {
+    status:'checking'|'passed'|'failed'|'inconclusive'; run:string; sourceHash:string;
+    startedAt:string; message:string; proofUrl?:string; reportUrl?:string; editedRegions?:number;
+  };
   semimountGeneration?: {attempt: number; prompt: string};
   resumeSemimountAttempt?: number;
   id: string; sessionId: string; analysisRevision: string;

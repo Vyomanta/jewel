@@ -3,12 +3,18 @@ import {z} from 'zod';
 import {body,failure} from '@/lib/http';
 import {getJob,getSession,jobs,locked,saveJob,publicJob} from '@/lib/store';
 import {recoverableSemimountAttempt} from '@/lib/relay-queue';
+import {repairResidualStones} from '@/lib/vision/repair-semimount';
 import {requireGate} from '@/lib/pipeline';
 import type {Job} from '@/lib/lab-schema';
 export const runtime='nodejs';
+export const maxDuration=300;
 export async function POST(request:Request,ctx:{params:Promise<{id:string}>}){
   try{
-    const data=z.object({stage:z.literal('semimount').optional(),feedback:z.string().max(1400).optional()}).parse(await body(request));
+    const data=z.object({stage:z.enum(['semimount','residuals']).optional(),feedback:z.string().max(1400).optional()}).parse(await body(request));
+    if(data.stage==='residuals'){
+      const job=await repairResidualStones((await ctx.params).id);
+      return Response.json(publicJob(job),{status:job.status==='queued'?202:200});
+    }
     return await locked(async()=>{
       const previous=await getJob((await ctx.params).id),session=await getSession(previous.sessionId);
       requireGate(session.analysisGate,'Step 2 analysis',session.analysisRevision);

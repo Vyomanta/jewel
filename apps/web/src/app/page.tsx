@@ -162,8 +162,12 @@ export default function Page() {
   }, [file]);
 
   useEffect(() => {
-    if (!job || !['queued', 'processing'].includes(job.status)) return;
+    if (!job) return;
+    const recentFailure=job.status==='failed'&&job.gates?.semimount?.attempt===3&&
+      (!job.residualRepair||job.residualRepair.status==='checking')&&Date.now()-Date.parse(job.finishedAt??'')<310_000;
+    if (!['queued', 'processing'].includes(job.status) && !recentFailure) return;
     const timer = setInterval(() => {
+      if(recentFailure&&Date.now()-Date.parse(job.finishedAt??'')>=310_000){clearInterval(timer);return;}
       api<Job>(`/api/jobs/${job.id}`)
         .then(next => {
           setJob(next);
@@ -172,7 +176,7 @@ export default function Page() {
         .catch(e => setError(e.message));
     }, 2000);
     return () => clearInterval(timer);
-  }, [job?.id, job?.status]);
+  }, [job?.id, job?.status, job?.residualRepair?.status, job?.finishedAt]);
 
   const running = !!job && ['queued', 'processing'].includes(job.status);
   const relayConnected = ['ready', 'processing'].includes(relay.phase);
@@ -821,12 +825,12 @@ export default function Page() {
                       onUploadSemimount={uploadSemimount}
                       onQueueOpenSourceSemimount={queueOpenSourceSemimount}
                       onQueue3D={queue3D}
-                      onResumeVerification={async () => {
+                      onResumeVerification={async (stage) => {
                         if (!job) return;
                         setBusy('Resuming semi-mount verification…');
                         setError('');
                         try {
-                          setJob(await api<Job>(`/api/jobs/${job.id}/retry`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({stage:'semimount'})}));
+                          setJob(await api<Job>(`/api/jobs/${job.id}/retry`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({stage})}));
                         } catch (e) { setError((e as Error).message); }
                         finally { setBusy(''); }
                       }}

@@ -4,7 +4,9 @@ import sharp from 'sharp';
 import {z} from 'zod';
 import {body,HttpError} from '@/lib/http';
 import {assetUrl,bridgeToken,deleteStoreFile,getJob,getSession,hasSessionFile,hash,jobs,listStoreFiles,locked,readSessionFile,readStoreFile,saveJob,saveSession,writeSessionFile,writeStoreFile} from '@/lib/store';
-import {nextRelayJob} from '@/lib/relay-queue';
+import {canInspectResiduals,nextRelayJob} from '@/lib/relay-queue';
+import {repairResidualStones} from '@/lib/vision/repair-semimount';
+import {after} from 'next/server';
 import {requireGate,gatePassed} from '@/lib/pipeline';
 import {verifyMetal3d} from '@/lib/vision/stage-verify';
 import {generateSemimountImage} from '@/lib/vision/semimount';
@@ -85,14 +87,23 @@ export async function POST(request:Request){
         const session=await getSession(job.sessionId);
         if(session.analysisRevision!==job.analysisRevision){job.status='failed';job.error='Analysis revision changed before inference.';await saveJob(job);return {job:null,message:job.error};}
         if(!gatePassed(session.analysisGate,job.analysisRevision)){job.status='failed';job.error='This queued legacy analysis lacks current verification. Re-analyze the photograph before reconstructing.';job.finishedAt=new Date().toISOString();await saveJob(job);return {job:null,message:job.error};}
-        job.status='processing';job.startedAt=new Date().toISOString();job.leaseId=randomUUID();job.stage='Colab claimed this test';await saveJob(job);
+        job.status='processing';job.startedAt=new Date().toISOString();job.leaseId=randomUUID();job.stage='Colab claimed this test';
         const views=job.mode==='single'?[]:await Promise.all(['front','side','top','rear'].map(async name=>({name,data:(await readSessionFile(session.id,`${name}.png`)).toString('base64')})));
         let sourceFile='reference.png';
         let isSemimount=false;
+        if(job.residualRepair?.status==='passed'){
+          const accepted=await readSessionFile(session.id,`accepted-semimount-${job.id}.png`);
+          requireGate(job.gates?.semimount,'Repaired metal image',hash(accepted));
+          await saveJob(job);
+          return {job:{...job,primaryCropBox:null,useSemimount:true,isSemimount:true,generateOpenSourceSemimount:false,
+            shankStyle:session.analysis?.ring.shankStyle,original:accepted.toString('base64'),views,proxyRevision:session.proxyRevision??null}};
+        }
         if(job.mode==='single'&&job.useSemimount&&await hasSessionFile(session.id,'semimount.png')){
           sourceFile='semimount.png';isSemimount=true;
         }
-        return {job:{...job,shankStyle:session.analysis?.ring.shankStyle,isSemimount,original:(await readSessionFile(session.id,sourceFile)).toString('base64'),views,proxyRevision:session.proxyRevision??null}};
+        const original=(await readSessionFile(session.id,sourceFile)).toString('base64');
+        await saveJob(job);
+        return {job:{...job,shankStyle:session.analysis?.ring.shankStyle,isSemimount,original,views,proxyRevision:session.proxyRevision??null}};
       }
       if(!payload.jobId||!payload.leaseId)throw new Error('Missing job lease.');
       const job=await getJob(payload.jobId);
@@ -137,7 +148,11 @@ export async function POST(request:Request){
           throw new HttpError('The verification service could not read or save the semi-mount evidence. Retry the same image.',503);
         }
       }
-      if(payload.action==='failed'){job.status='failed';job.error=payload.error??'Colab reconstruction failed.';job.finishedAt=new Date().toISOString();await saveJob(job);return {ok:true};}
+      if(payload.action==='failed'){
+        job.status='failed';job.error=payload.error??'Colab reconstruction failed.';job.finishedAt=new Date().toISOString();await saveJob(job);
+        if(canInspectResiduals(job))after(async()=>{try{await repairResidualStones(job.id);}catch(error){console.warn('Residual inspection stopped',job.id,error instanceof Error?error.name:'error');}});
+        return {ok:true};
+      }
       const chunkPrefix=`jobs/chunks/${job.id}/`;
       if(payload.action==='chunk'){
         const buffer=Buffer.from(payload.data??'','base64');
@@ -169,7 +184,7 @@ export async function POST(request:Request){
         if(job.generateOpenSourceSemimount){
           await writeSessionFile(job.sessionId,'semimount.png',clean,'image/png');
           session.semimountUrl=assetUrl(job.sessionId,processedName);
-          session.semimountModel='FLUX.2-klein-4B (Colab L4, Apache 2.0)';
+          session.semimountModel=job.residualRepair?.status==='passed'?'FLUX.2 with locally inferred seat interiors':'FLUX.2-klein-4B (Colab L4, Apache 2.0)';
           session.semimountRevision=hash(clean).slice(0,16);
           await saveSession(session);
         }

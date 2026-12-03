@@ -4,9 +4,10 @@ import {beforeEach, expect, it, vi} from 'vitest';
 import type {Job, LabSession} from '../lab-schema';
 
 const state = vi.hoisted(() => ({
-  job: {} as Job, session: {} as LabSession, files: new Map<string, Buffer>(), critic: vi.fn(),
+  job: {} as Job, session: {} as LabSession, files: new Map<string, Buffer>(), critic: vi.fn(), inspect:vi.fn(),
 }));
 vi.mock('./flux-verify', () => ({verifySemimountImage:state.critic}));
+vi.mock('./residual-regions', async importOriginal=>({...await importOriginal<typeof import('./residual-regions')>(),inspectRegions:state.inspect}));
 vi.mock('../store', () => ({
   bridgeToken:async ()=>'test', getJob:async ()=>structuredClone(state.job), getSession:async ()=>state.session,
   jobs:async ()=>[structuredClone(state.job)], publicJob:(j:Job)=>({...j,leaseId:undefined}), locked:async (f:()=>Promise<unknown>)=>f(),
@@ -21,6 +22,7 @@ vi.mock('../store', () => ({
 }));
 import {POST as bridge} from '../../app/api/colab/route';
 import {POST as retry} from '../../app/api/jobs/[id]/retry/route';
+import {readFrame} from './residual-regions';
 
 const id='d4000b07-1f62-4436-97ba-09516eeebe12', sessionId='224387b6-eccc-41b8-9ecf-e8454e52ab81';
 const leaseId='33333333-3333-4333-8333-333333333333';
@@ -81,6 +83,47 @@ it('returns pending for a duplicate request while the critic is still checking t
   state.job.gates={semimount:{stage:'semimount',attempt:2,maxAttempts:3,status:'checking',score:null,defects:[],inputHash:sha256,checkedAt:new Date().toISOString()}};
   const r=await post('verify_semimount',{sha256,imageBytes:image.length});
   expect(r.status).toBe(202);expect(await r.json()).toMatchObject({pending:true});expect(state.critic).not.toHaveBeenCalled();
+});
+
+it.each(['global rejection','macro rejection','pass'])('keeps metal pixels intact and enforces both repair checks: %s',async outcome=>{
+  const width=256,rgb=Buffer.alloc(width*width*3);
+  for(let p=0;p<width*width;p++){
+    const x=p%width,y=Math.floor(p/width);
+    let col=[190,100,55];
+    if(y>=48&&y<60&&((x>=32&&x<44)||(x>=80&&x<92))){
+      const v=x<44?(x===32||x===43||y===48||y===59?157:250):(x*y%3?162:244);
+      col=[v,v,v];
+    }
+    for(let k=0;k<3;k++)rgb[p*3+k]=col[k]!;
+  }
+  const image=await sharp(rgb,{raw:{width,height:width,channels:3}}).png().toBuffer();
+  state.files.set(`semimount-proof-${id}-3.png`,image);
+  state.files.set(`gate1-verify-${id}-3.json`,Buffer.from(JSON.stringify({diamondsRemoved:1,metalColorMatch:2,shankAndHoleIntact:2,headAndProngFidelity:1})));
+  state.job.status='failed';state.job.gates={semimount:{stage:'semimount',attempt:3,maxAttempts:3,status:'failed',score:4,defects:['Residual diamonds'],inputHash:digest(image),checkedAt:'now'}};
+  state.inspect.mockReset().mockResolvedValueOnce([{stones:[2],emptySeats:[1]}]).mockResolvedValueOnce([{stones:outcome==='macro rejection'?[2]:[],emptySeats:[1]}]);
+  state.critic.mockResolvedValue({pass:outcome!=='global rejection',totalScore:outcome==='global rejection'?4:10,defects:outcome==='global rejection'?['Residual diamonds']:[]});
+  const r=await retry(new Request('http://localhost/retry',{method:'POST',body:'{"stage":"residuals"}'}),{params:Promise.resolve({id})});
+  expect(r.status,await r.text()).toBe(outcome==='pass'?202:200);
+  expect(state.job.status).toBe(outcome==='pass'?'queued':'failed');
+  expect(state.job.gates?.semimount?.status).toBe(outcome==='pass'?'passed':'failed');
+  const proof=state.files.get(state.job.residualRepair!.proofUrl!.split('/').pop()!)!;
+  const frame=await readFrame(proof);
+  expect(frame.rgb.equals(rgb)).toBe(false);
+  for(let y=0;y<width;y++){
+    const row=y*width*3;
+    if(y<48||y>=60)expect(frame.rgb.subarray(row,row+width*3).equals(rgb.subarray(row,row+width*3))).toBe(true);
+    else for(const [left,right] of [[0,80],[92,width]] as const){
+      expect(frame.rgb.subarray(row+left*3,row+right*3).equals(rgb.subarray(row+left*3,row+right*3))).toBe(true);
+    }
+  }
+  if(outcome==='pass'){
+    const claim=await (await post('claim',{semimountRecoveryVersion:2})).json();
+    expect(claim.job.generateOpenSourceSemimount).toBe(false);
+    expect(claim.job.original).toBe(proof.toString('base64'));
+    const recoded=await sharp(proof).png({compressionLevel:1}).toBuffer();
+    expect((await post('verify_semimount',{leaseId:claim.job.leaseId,processed:recoded.toString('base64')})).status).toBe(200);
+    expect((await post('verify_semimount',{leaseId:claim.job.leaseId,processed:image.toString('base64')})).status).toBe(409);
+  }
 });
 it('resumes only the ungenerated third image after the former native editor exhausted its quota',async ()=>{
   state.job.status='failed';state.job.semimountRecoveryCount=1;
