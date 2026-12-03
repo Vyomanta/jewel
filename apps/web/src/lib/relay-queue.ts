@@ -10,3 +10,14 @@ export function nextRelayJob(all:Job[],scope:RelayScope={}){
     &&(!automatic||j.autoDispatch!==false))
     .sort((a,b)=>a.createdAt.localeCompare(b.createdAt))[0];
 }
+
+/** Legacy workers only saved the preceding verdict when the next HTTP check failed. */
+export function recoverableSemimountAttempt(job: Job): number | undefined {
+  if (!job.generateOpenSourceSemimount || job.status !== 'failed' || (job.semimountRecoveryCount ?? 0) >= 2) return;
+  const gate = job.gates?.semimount;
+  const pending = gate?.status === 'inconclusive' || gate?.status === 'checking';
+  if (!pending && !job.error?.includes('Step 3 verification unavailable')) return;
+  if (gate?.status === 'passed') return;
+  const attempt = pending ? job.semimountGeneration?.attempt ?? gate.attempt : (gate?.attempt ?? 0) + 1;
+  return attempt <= 3 ? attempt : undefined;
+}

@@ -157,6 +157,9 @@ export type Job = {
   assemblyEditRevision?: string;
   verifiedAssemblyHash?: string;
   recoveryCount?: number;
+  semimountRecoveryCount?: number;
+  semimountGeneration?: {attempt: number; prompt: string};
+  resumeSemimountAttempt?: number;
   id: string; sessionId: string; analysisRevision: string;
   category?: Analysis['category'];
   subType?: string;

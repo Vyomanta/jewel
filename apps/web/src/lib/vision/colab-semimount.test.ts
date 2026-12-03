@@ -1,0 +1,83 @@
+import {randomBytes, createHash} from 'node:crypto';
+import sharp from 'sharp';
+import {beforeEach, expect, it, vi} from 'vitest';
+import type {Job, LabSession} from '../lab-schema';
+
+const state = vi.hoisted(() => ({
+  job: {} as Job, session: {} as LabSession, files: new Map<string, Buffer>(), critic: vi.fn(),
+}));
+vi.mock('./flux-verify', () => ({verifySemimountImage:state.critic}));
+vi.mock('../store', () => ({
+  bridgeToken:async ()=>'test', getJob:async ()=>structuredClone(state.job), getSession:async ()=>state.session,
+  jobs:async ()=>[structuredClone(state.job)], publicJob:(j:Job)=>({...j,leaseId:undefined}), locked:async (f:()=>Promise<unknown>)=>f(),
+  saveJob:async (job:Job)=>{state.job=structuredClone(job);},
+  hash:(b:Buffer)=>createHash('sha256').update(b).digest('hex'),
+  readSessionFile:async (_:string, name:string)=>state.files.get(name),
+  writeSessionFile:async (_:string, name:string, data:Buffer|string)=>state.files.set(name,Buffer.from(data)),
+  readStoreFile:async (key:string)=>state.files.get(key),
+  writeStoreFile:async (key:string,data:Buffer|string)=>state.files.set(key,Buffer.from(data)),
+  deleteStoreFile:async (key:string)=>state.files.delete(key),
+  assetUrl:(id:string,name:string)=>`/api/assets/${id}/${name}`,
+}));
+import {POST as bridge} from '../../app/api/colab/route';
+import {POST as retry} from '../../app/api/jobs/[id]/retry/route';
+
+const id='d4000b07-1f62-4436-97ba-09516eeebe12', sessionId='224387b6-eccc-41b8-9ecf-e8454e52ab81';
+const leaseId='33333333-3333-4333-8333-333333333333';
+const png=()=>sharp({create:{width:16,height:16,channels:3,background:'#eee'}}).png().toBuffer();
+const digest=(b:Buffer)=>createHash('sha256').update(b).digest('hex');
+function post(action:string, fields:Record<string,unknown>) {
+  return bridge(new Request('http://localhost/api/colab',{method:'POST',headers:{'x-jewel-token':'test'},
+    body:JSON.stringify({action,jobId:id,leaseId,workerProtocol:2,...fields})}));
+}
+beforeEach(async ()=>{
+  state.files.clear();state.critic.mockReset();
+  state.job={id,sessionId,leaseId,mode:'single',status:'processing',analysisRevision:'rev',generateOpenSourceSemimount:true} as Job;
+  state.session={id:sessionId,analysisRevision:'rev',analysisGate:{status:'passed',inputHash:'rev'}} as LabSession;
+  state.files.set('reference.png',await png());
+});
+it('saves the candidate on provider outage and rechecks those bytes without consuming another image attempt',async ()=>{
+  const image=await png(), fields={processed:image.toString('base64'),sha256:digest(image),generationAttempt:2,prompt:'Preserve the rose-gold halo.'};
+  state.critic.mockRejectedValueOnce(Object.assign(new Error('high demand'),{status:503}))
+    .mockResolvedValueOnce({pass:false,totalScore:4,defects:['Diamonds still visible'],refinedFluxPrompt:'Remove remaining diamonds'});
+  const failed=await post('verify_semimount',fields);
+  expect(failed.status).toBe(503);expect(await failed.json()).toMatchObject({retryable:true});
+  expect(state.job.gates?.semimount).toMatchObject({status:'inconclusive',score:null,attempt:1});
+  expect(state.files.get(`semimount-proof-${id}-1.png`)).toEqual(image);
+  const replay=await post('verify_semimount',{sha256:fields.sha256,imageBytes:image.length,generationAttempt:2,prompt:fields.prompt});
+  expect(await replay.json()).toMatchObject({verdict:{pass:false,totalScore:4}});
+  expect(state.job.gates?.semimount).toMatchObject({status:'failed',attempt:1});
+  expect(state.files.has(`accepted-semimount-${id}.png`)).toBe(false);
+  expect((await post('verify_semimount',fields)).status).toBe(200);
+  expect(state.critic).toHaveBeenCalledTimes(2);
+});
+it('accepts full-resolution evidence beyond the former base64 limit and rejects a changed checksum',async ()=>{
+  const raw=randomBytes(1024*1024*3);
+  const image=await sharp(raw,{raw:{width:1024,height:1024,channels:3}}).png().toBuffer();
+  expect(image.toString('base64').length).toBeGreaterThan(3_000_000);
+  const sha256=digest(image);
+  for(let offset=0;offset<image.length;offset+=1_800_000){
+    const chunk=await post('semimount_chunk',{sha256,offset,data:image.subarray(offset,offset+1_800_000).toString('base64')});
+    expect(chunk.status).toBe(200);
+  }
+  state.critic.mockResolvedValue({pass:true,totalScore:10,defects:[]});
+  const v=await post('verify_semimount',{sha256,imageBytes:image.length});
+  expect(v.status).toBe(200);expect(digest(state.files.get(`accepted-semimount-${id}.png`)!)).toBe(sha256);
+  expect((await post('verify_semimount',{sha256,processed:(await png()).toString('base64')})).status).toBe(400);
+  expect(state.critic).toHaveBeenCalledTimes(1);
+});
+it('requeues the interrupted legacy job at image two under a new lease, preserving its first rejection',async ()=>{
+  state.job.status='failed';state.job.error='RuntimeError: Step 3 verification unavailable; 3D generation blocked: HTTP Error 400: Bad Request';
+  state.job.gates={semimount:{stage:'semimount',attempt:1,maxAttempts:3,status:'failed',score:4,defects:['Visible diamonds'],inputHash:'old',checkedAt:'time'}};
+  const r=await retry(new Request('http://localhost/retry',{method:'POST',body:JSON.stringify({stage:'semimount'})}),{params:Promise.resolve({id})});
+  expect(r.status, await r.text()).toBe(202);expect(state.job).toMatchObject({id,status:'queued',resumeSemimountAttempt:2});
+  expect(state.job.leaseId).toBeUndefined();expect(state.job.gates.semimount?.score).toBe(4);
+  expect(await (await post('claim',{})).json()).toMatchObject({job:null});
+  expect(await (await post('claim',{semimountRecoveryVersion:1})).json()).toMatchObject({job:{id,resumeSemimountAttempt:2}});
+});
+it('returns pending for a duplicate request while the critic is still checking the same hash',async ()=>{
+  const image=await png(), sha256=digest(image);
+  state.job.gates={semimount:{stage:'semimount',attempt:2,maxAttempts:3,status:'checking',score:null,defects:[],inputHash:sha256,checkedAt:new Date().toISOString()}};
+  const r=await post('verify_semimount',{sha256,imageBytes:image.length});
+  expect(r.status).toBe(202);expect(await r.json()).toMatchObject({pending:true});expect(state.critic).not.toHaveBeenCalled();
+});

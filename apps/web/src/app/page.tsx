@@ -821,6 +821,15 @@ export default function Page() {
                       onUploadSemimount={uploadSemimount}
                       onQueueOpenSourceSemimount={queueOpenSourceSemimount}
                       onQueue3D={queue3D}
+                      onResumeVerification={async () => {
+                        if (!job) return;
+                        setBusy('Resuming semi-mount verification…');
+                        setError('');
+                        try {
+                          setJob(await api<Job>(`/api/jobs/${job.id}/retry`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({stage:'semimount'})}));
+                        } catch (e) { setError((e as Error).message); }
+                        finally { setBusy(''); }
+                      }}
                       onCancelJob={async () => {
                         if (!job) return;
                         try {

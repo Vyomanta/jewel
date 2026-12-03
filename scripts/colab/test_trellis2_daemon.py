@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import io
+import tempfile
+from pathlib import Path
 import unittest
 import urllib.error
 from unittest.mock import patch
@@ -12,6 +14,35 @@ import trellis2_daemon as daemon
 
 
 class TestTrellis2Daemon(unittest.TestCase):
+    def test_verification_retries_the_same_bytes_and_keeps_negative_verdict(self) -> None:
+        image = b"local candidate"
+        error = urllib.error.HTTPError("https://example.test", 503, "unavailable", None, None)
+        with patch.object(daemon, "post_api", side_effect=[error, {"verdict":{"pass":False,"totalScore":4}}]) as post, patch.object(daemon.time, "sleep"):
+            result = daemon.verify_candidate("job", "lease", image, "refined prompt", 2)
+        self.assertFalse(result["pass"])
+        self.assertEqual(post.call_count, 2)
+        first, second = post.call_args_list
+        self.assertEqual(first, second)
+        self.assertEqual(base64.b64decode(first.args[0]["processed"]), image)
+        self.assertEqual(first.args[0]["generationAttempt"], 2)
+
+    def test_permanent_bridge_error_includes_server_reason_and_does_not_retry(self) -> None:
+        err = urllib.error.HTTPError("https://example.test", 400, "Bad Request", None, io.BytesIO(b'{"error":"Semi-mount upload checksum mismatch."}'))
+        with patch.object(daemon.urllib.request, "urlopen", side_effect=err) as url:
+            with self.assertRaisesRegex(urllib.error.HTTPError, "checksum mismatch"):
+                daemon.verify_candidate("job", "lease", b"candidate")
+        self.assertEqual(url.call_count, 1)
+
+    def test_legacy_second_image_is_reusable_without_downloading_or_running_flux(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"semimount-attempt-2.png"
+            sample = daemon.Image.new("RGB", (21, 12), "#8b552d")
+            sample.save(path)
+            with patch.object(daemon.urllib.request, "urlopen") as fetch:
+                recovered = daemon.resume_candidate({"gates":{"semimount":{"status":"failed","attempt":1}}}, path)
+            self.assertEqual(recovered.tobytes(), sample.tobytes())
+            fetch.assert_not_called()
+
     def test_upload_glb_parallel_uses_fast_1_8mb_chunks(self) -> None:
         raw = bytes(range(256)) * 16_000  # ~4.1 MB
         received: dict[int, bytes] = {}

@@ -2,13 +2,13 @@ import {primaryEvidence} from '@/lib/vision/primary-evidence';
 import {timingSafeEqual,randomUUID} from 'node:crypto';
 import sharp from 'sharp';
 import {z} from 'zod';
-import {body} from '@/lib/http';
+import {body,HttpError} from '@/lib/http';
 import {assetUrl,bridgeToken,deleteStoreFile,getJob,getSession,hasSessionFile,hash,jobs,listStoreFiles,locked,readSessionFile,readStoreFile,saveJob,saveSession,writeSessionFile,writeStoreFile} from '@/lib/store';
 import {nextRelayJob} from '@/lib/relay-queue';
 import {requireGate,gatePassed} from '@/lib/pipeline';
 import {verifyMetal3d} from '@/lib/vision/stage-verify';
 import {generateSemimountImage} from '@/lib/vision/semimount';
-import {verifySemimountImage} from '@/lib/vision/flux-verify';
+import {auditColabSemimount,saveSemimountChunk} from '@/lib/vision/colab-semimount';
 export const runtime='nodejs';
 export const maxDuration=300;
 let lastStatusPhase='';
@@ -24,7 +24,7 @@ export async function POST(request:Request){
   try{
     headers=cors(request);const token=await bridgeToken(),provided=request.headers.get('x-jewel-token')??'';
     if(provided.length!==token.length||!timingSafeEqual(Buffer.from(provided),Buffer.from(token)))return Response.json({error:'Invalid local bridge token.'},{status:401,headers});
-    const payload=z.object({workerProtocol:z.number().int().optional(),action:z.enum(['heartbeat','offline','claim','progress','verify_semimount','generate_semimount','verify_metal_3d','chunk','complete','failed']),jobId:z.string().uuid().optional(),sessionId:z.string().uuid().optional(),leaseId:z.string().uuid().optional(),stage:z.string().max(200).optional(),data:z.string().max(2_600_000).optional(),offset:z.number().int().min(0).max(30*1024*1024).optional(),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),report:z.record(z.string(),z.unknown()).optional(),processed:z.string().max(3_000_000).optional(),render:z.string().max(3_000_000).optional(),prompt:z.string().max(1800).optional(),error:z.string().max(3000).optional()}).parse(await body(request,4*1024*1024));
+    const payload=z.object({workerProtocol:z.number().int().optional(),semimountRecoveryVersion:z.literal(1).optional(),generationAttempt:z.number().int().min(1).max(3).optional(),action:z.enum(['heartbeat','offline','claim','progress','verify_semimount','semimount_chunk','generate_semimount','verify_metal_3d','chunk','complete','failed']),jobId:z.string().uuid().optional(),sessionId:z.string().uuid().optional(),leaseId:z.string().uuid().optional(),stage:z.string().max(200).optional(),data:z.string().max(2_600_000).optional(),offset:z.number().int().min(0).max(30*1024*1024).optional(),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),report:z.record(z.string(),z.unknown()).optional(),processed:z.string().max(4_350_000).optional(),imageBytes:z.number().int().positive().max(12*1024*1024).optional(),render:z.string().max(3_000_000).optional(),prompt:z.string().max(1800).optional(),error:z.string().max(3000).optional()}).parse(await body(request,4_440_000));
     const touchStatus=async(phase:'ready'|'processing'|'offline',message:string,force=false)=>{
       const now=Date.now();
       if(!force&&phase===lastStatusPhase&&now-lastStatusWriteMs<30_000)return;
@@ -73,7 +73,8 @@ export async function POST(request:Request){
         await touchStatus('ready','Colab L4 connected and watching for uploads.');
         const all=await jobs();
         if(all.some(j=>j.status==='processing'&&j.startedAt&&Date.now()-Date.parse(j.startedAt)<1200000))return {job:null,message:'A GPU job is already running.'};
-        const job=nextRelayJob(all,{...(payload.jobId?{jobId:payload.jobId}:{}),...(payload.sessionId?{sessionId:payload.sessionId}:{})});
+        const eligible=payload.semimountRecoveryVersion===1?all:all.filter(j=>!j.resumeSemimountAttempt);
+        const job=nextRelayJob(eligible,{...(payload.jobId?{jobId:payload.jobId}:{}),...(payload.sessionId?{sessionId:payload.sessionId}:{})});
         if(!job)return {job:null,message:'No queued test. Queue a reconstruction in the app first.'};
         const session=await getSession(job.sessionId);
         if(session.analysisRevision!==job.analysisRevision){job.status='failed';job.error='Analysis revision changed before inference.';await saveJob(job);return {job:null,message:job.error};}
@@ -115,23 +116,20 @@ export async function POST(request:Request){
         job.stage=passed?'Step 4 metal verified':'Step 4 rejected — correcting reconstruction';await saveJob(job);
         return {ok:true,verdict:{...verdict,pass:passed}};
       }
+      if(payload.action==='semimount_chunk'){
+        if(!payload.sha256||payload.offset===undefined||!payload.data)throw new HttpError('Missing semi-mount chunk or checksum.',400);
+        await saveSemimountChunk(job,payload.sha256,payload.offset,payload.data);
+        return {ok:true};
+      }
       if(payload.action==='verify_semimount'){
-        if(!payload.processed)throw new Error('Missing semi-mount image for Gate 1 verification.');
-        await touchStatus('processing','Gate 1 Vision Audit: verifying 2D semi-mount before 3D...');
-        const origBuf=await primaryEvidence(session,await readSessionFile(job.sessionId,'reference.png'));
-        const semiBuf=Buffer.from(payload.processed,'base64');
-        const usedPrompt=payload.prompt??job.semimountPrompt??'';
-        const attempt=(job.gates?.semimount?.attempt??0)+1;
-        if(attempt>3)throw new Error('Step 3 retry limit reached.');
-        const verdict=await verifySemimountImage(origBuf,semiBuf,usedPrompt,session.analysis?.category??'ring');
-        await writeSessionFile(job.sessionId,`gate1-verify-${job.id}-${attempt}.json`,JSON.stringify({...verdict,verifiedAt:new Date().toISOString()},null,2),'application/json');
-        const proofName=`semimount-proof-${job.id}-${attempt}.png`;
-        await writeSessionFile(job.sessionId,proofName,semiBuf,'image/png');
-        job.gates={...job.gates,semimount:{stage:'semimount',status:verdict.pass?'passed':'failed',attempt,maxAttempts:3,score:verdict.totalScore,defects:verdict.defects,inputHash:hash(semiBuf),checkedAt:new Date().toISOString(),proofUrl:assetUrl(job.sessionId,proofName),actionTaken:verdict.refinedFluxPrompt??'No correction proposed'}};
-        if(verdict.pass)await writeSessionFile(job.sessionId,`accepted-semimount-${job.id}.png`,semiBuf,'image/png');
-        job.stage=verdict.pass?`Gate 1 PASS (${verdict.totalScore}/10) — starting TRELLIS.2 3D`:`Gate 1 scored ${verdict.totalScore}/10 — auto-retrying FLUX.2 with surgical prompt`;
-        await saveJob(job);
-        return {ok:true,verdict};
+        await touchStatus('processing','Checking the semi-mount against the original photograph.');
+        try {
+          return await auditColabSemimount(job,session,payload);
+        } catch(error) {
+          if(error instanceof HttpError)throw error;
+          console.error('Semi-mount verification could not read or save evidence',job.id,error instanceof Error?error.name:'unknown error');
+          throw new HttpError('The verification service could not read or save the semi-mount evidence. Retry the same image.',503);
+        }
       }
       if(payload.action==='failed'){job.status='failed';job.error=payload.error??'Colab reconstruction failed.';job.finishedAt=new Date().toISOString();await saveJob(job);return {ok:true};}
       const chunkPrefix=`jobs/chunks/${job.id}/`;
@@ -176,6 +174,10 @@ export async function POST(request:Request){
       return {ok:true,modelUrl:job.modelUrl};
     };
     const result=payload.action==='claim'||payload.action==='complete'?await locked(handle):await handle();
-    return Response.json(result,{headers});
-  }catch(e){return Response.json({error:e instanceof z.ZodError?'Invalid bridge payload.':e instanceof Error?e.message:'Bridge request failed.'},{status:400,headers});}
+    return Response.json(result,{headers,status:'pending' in result?202:200});
+  }catch(e){
+    const status=e instanceof HttpError?e.status:e instanceof z.ZodError?400:e instanceof SyntaxError?400:e instanceof Error&&e.message==='Request too large.'?413:400;
+    const message=e instanceof z.ZodError?'Invalid bridge fields: '+e.issues.map(i=>i.path.join('.')+' '+i.message).join(', '):e instanceof Error?e.message:'Bridge request failed.';
+    return Response.json({error:message,retryable:[429,502,503,504].includes(status)},{status,headers});
+  }
 }

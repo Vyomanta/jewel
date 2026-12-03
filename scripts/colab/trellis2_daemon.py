@@ -19,6 +19,7 @@ import concurrent.futures
 import gc
 import hashlib
 import importlib
+import io
 import json
 import os
 import shutil
@@ -108,7 +109,7 @@ def get_vram_gib() -> float:
 def post_api(payload: dict[str, Any], timeout: int = 120) -> dict[str, Any]:
     req = urllib.request.Request(
         API,
-        data=json.dumps({**payload, "workerProtocol": 2}).encode("utf-8"),
+        data=json.dumps({**payload, "workerProtocol": 2, "semimountRecoveryVersion": 1}).encode("utf-8"),
         headers={
             "X-Jewel-Token": BRIDGE_TOKEN,
             "Content-Type": "application/json",
@@ -116,8 +117,88 @@ def post_api(payload: dict[str, Any], timeout: int = 120) -> dict[str, Any]:
         },
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        # urllib omits the JSON response from str(exc). Preserve its type for upload fallbacks.
+        try:
+            detail = json.loads(exc.read(8192)).get("error")
+        except (ValueError, AttributeError):
+            detail = None
+        if isinstance(detail, str):
+            exc.msg = f"{exc.reason}: {detail[:650]}"
+        raise
+
+
+def verify_candidate(job_id: str, lease_id: str, image: bytes, prompt: str = "", generation_attempt: int | None = None) -> dict:
+    """Submit the exact PNG again on temporary outages without another GPU generation."""
+    digest = hashlib.sha256(image).hexdigest()
+    identity = {"jobId": job_id, "leaseId": lease_id, "sha256": digest}
+
+    def send(payload: dict, timeout: int) -> dict:
+        for retry in range(2):
+            try:
+                return post_api(payload, timeout=timeout)
+            except urllib.error.HTTPError as exc:
+                if retry or exc.code not in (429, 500, 502, 503, 504):
+                    raise
+                reason = f"HTTP {exc.code}"
+            except (TimeoutError, urllib.error.URLError, ConnectionError) as exc:
+                if retry:
+                    raise
+                reason = type(exc).__name__
+            print(f"  [{job_id[:8]}] Step 3 {reason}; retrying the same image in 3s.", flush=True)
+            time.sleep(3)
+        raise RuntimeError("Step 3 transfer stopped.")
+
+    payload = {**identity, "action": "verify_semimount", "prompt": prompt}
+    if generation_attempt is not None:
+        payload["generationAttempt"] = generation_attempt
+    if len(image) <= 2_200_000:
+        payload["processed"] = base64.b64encode(image).decode("ascii")
+    else:
+        # Keep all pixels and stay below the deployment's per-request body limit.
+        for offset in range(0, len(image), FAST_CHUNK_SIZE):
+            data = base64.b64encode(image[offset:offset + FAST_CHUNK_SIZE]).decode("ascii")
+            send({**identity, "action": "semimount_chunk", "offset": offset, "data": data}, 60)
+        payload["imageBytes"] = len(image)
+    result = send(payload, 315)
+    deadline = time.monotonic() + 310
+    while result.get("pending") and time.monotonic() < deadline:
+        time.sleep(5)
+        # The server already holds the exact PNG. Poll by checksum only.
+        result = send({**identity, "action":"verify_semimount", "prompt":prompt,
+                       "imageBytes":len(image), **({"generationAttempt":generation_attempt} if generation_attempt else {})}, 315)
+    if not isinstance(result.get("verdict", {}).get("pass"), bool):
+        raise RuntimeError("Step 3 did not return a verification decision.")
+    return result["verdict"]
+
+
+def resume_candidate(job: dict, path: Path) -> Image.Image | None:
+    """Reuse this job's saved FLUX output, including a legacy output still on Colab disk."""
+    gate = (job.get("gates") or {}).get("semimount") or {}
+    stored = gate.get("status") in ("checking", "inconclusive") and bool(gate.get("proofUrl"))
+    digest = gate.get("inputHash") if stored else None
+    data = path.read_bytes() if path.is_file() else None
+    if stored and (not data or hashlib.sha256(data).hexdigest() != digest):
+        expected = f"/api/assets/{job['sessionId']}/semimount-proof-{job['id']}-{gate['attempt']}.png"
+        if gate["proofUrl"] != expected:
+            raise RuntimeError("Step 3 saved evidence does not match this job.")
+        with urllib.request.urlopen(VERCEL_URL + expected, timeout=60) as response:
+            data = response.read(12 * 1024 * 1024 + 1)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise RuntimeError("Step 3 saved evidence checksum mismatch.")
+        path.write_bytes(data)
+    if not data:
+        return None
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            return image.convert("RGB")
+    except OSError:
+        if stored:
+            raise RuntimeError("Step 3 saved evidence is not a readable image.")
+        return None
 
 
 def ensure_flux2_pipeline_cls(save_stage) -> Any:
@@ -586,14 +667,27 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
         flux_swap_total = 0.0
         last_flux_mode = "direct_cuda"
 
-        for g1_idx in range(3):
-            # Attempt 1 ALWAYS uses fast 4-step (~6-10s direct GPU); Attempt 2 escalates to base-4B only if score < 7
+        resume = job.get("resumeSemimountAttempt", 1)
+        if job.get("resumeSemimountAttempt"):
+            gate = (job.get("gates") or {}).get("semimount") or {}
+            current = job.get("semimountGeneration") or {}
+            cur_prompt = ((gate.get("actionTaken") if gate.get("status") == "failed" else current.get("prompt"))
+                          or cur_prompt)
+        for g1_idx in range(resume - 1, 3):
             model_to_use = FAST_FLUX_MODEL if g1_idx == 0 else BASE_FLUX_MODEL
+            cand_path = work / f"semimount-attempt-{g1_idx + 1}.png"
+            cached = None
+            if job.get("resumeSemimountAttempt") == g1_idx + 1:
+                cached = resume_candidate(job, cand_path)
             try:
-                if g1_idx == 2:
+                if cached is not None:
+                    save_stage(f"Resuming Step 3 with saved candidate {g1_idx + 1}...")
+                    cand, flux_mode, swap_s = cached, "saved_candidate", 0.0
+                    if g1_idx == 2:
+                        model_to_use = "saved-native-image-editor"
+                elif g1_idx == 2:
                     save_stage("Step 3: escalating to native image editor after FLUX rejection...")
                     native = post_api({"action": "generate_semimount", "jobId": job_id, "leaseId": lease_id, "prompt": cur_prompt}, timeout=180)
-                    import io
                     cand = Image.open(io.BytesIO(base64.b64decode(native["processed"]))).convert("RGB")
                     model_to_use = str(native.get("model", "native-image-editor"))
                     flux_mode, swap_s = "native_image_edit", 0.0
@@ -601,22 +695,14 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
                     cand, flux_mode, swap_s = run_flux_edit(pool, raw_original, cur_prompt, model_to_use, int(job.get("seed", 42)) + g1_idx * 73, save_stage)
                 flux_swap_total += swap_s
                 last_flux_mode = flux_mode
-                cand_path = work / f"semimount-attempt-{g1_idx + 1}.png"
-                cand.save(cand_path)
+                if cached is None:
+                    cand.save(cand_path)
             except Exception as generation_error:
                 gate1_history.append({"attempt":g1_idx+1,"score":0,"pass":False,"defects":[str(generation_error)[:500]]})
                 save_stage(f"Step 3 generation attempt {g1_idx+1} failed; escalating without approval...")
                 continue
             try:
-                b64_img = base64.b64encode(cand_path.read_bytes()).decode("ascii")
-                vres = post_api({
-                    "action": "verify_semimount",
-                    "jobId": job_id,
-                    "leaseId": lease_id,
-                    "processed": b64_img,
-                    "prompt": cur_prompt,
-                }, timeout=90)
-                verdict = vres.get("verdict") or {}
+                verdict = verify_candidate(job_id, lease_id, cand_path.read_bytes(), cur_prompt, g1_idx + 1)
                 score = int(verdict.get("totalScore", 0))
                 passed = bool(verdict.get("pass", False))
                 gate1_history.append({
@@ -654,10 +740,9 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
             raise RuntimeError(f"Gate 1 quality guard blocked 3D build ({best_score}/10): {last_defects}")
 
     if not job.get("generateOpenSourceSemimount"):
-        import io
         evidence = io.BytesIO(); original.save(evidence, format="PNG")
-        vres = post_api({"action": "verify_semimount", "jobId": job_id, "leaseId": lease_id, "processed": base64.b64encode(evidence.getvalue()).decode("ascii")}, timeout=90)
-        if not (vres.get("verdict") or {}).get("pass"):
+        verdict = verify_candidate(job_id, lease_id, evidence.getvalue())
+        if not verdict["pass"]:
             raise RuntimeError("Step 3 rejected supplied conditioning. Review metal-only image before reconstruction.")
     clean_rgba = pool.prepare_clean_rgba(original)
     clean_rgba.save(work / "processed-0.png")
@@ -707,11 +792,10 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
         if metal_verdict.get("retryStage") == "semimount":
             save_stage("Step 4 diagnosis: correcting upstream semi-mount against the original photo...")
             native = post_api({"action":"generate_semimount","jobId":job_id,"leaseId":lease_id,"prompt":str(metal_verdict.get("correction", "Preserve original settings and open baskets"))[:1400]}, timeout=180)
-            import io
             revised = Image.open(io.BytesIO(base64.b64decode(native["processed"]))).convert("RGB")
             buf = io.BytesIO(); revised.save(buf, format="PNG")
-            check = post_api({"action":"verify_semimount","jobId":job_id,"leaseId":lease_id,"processed":base64.b64encode(buf.getvalue()).decode("ascii")}, timeout=100)
-            if not (check.get("verdict") or {}).get("pass"):
+            check = verify_candidate(job_id, lease_id, buf.getvalue())
+            if not check["pass"]:
                 raise RuntimeError("Upstream semi-mount correction did not pass. Reconstruction stopped.")
             clean_rgba = pool.prepare_clean_rgba(revised)
             clean_rgba.save(work / "processed-0.png")

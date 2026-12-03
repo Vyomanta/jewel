@@ -117,10 +117,10 @@ export async function verifySemimountImage(
 
   const started = Date.now();
   let usedModel = primaryModel;
-  const response = await requestVision(
-    attempt => {
+  const { parsed, response } = await requestVision(
+    async attempt => {
       usedModel = candidates[attempt]??primaryModel;
-      return ai.models.generateContent({
+      const response = await ai.models.generateContent({
         model: usedModel,
         contents: [
           {
@@ -136,18 +136,25 @@ export async function verifySemimountImage(
           responseMimeType: 'application/json',
           responseJsonSchema: compatibleSchema(z.toJSONSchema(SemimountVerificationSchema)),
           temperature: 0.1,
-          maxOutputTokens: 1536,
+          maxOutputTokens: 4096,
         },
       });
+      // Validate inside the retry boundary. A truncated or malformed verdict cannot approve a candidate.
+      try {
+        const parsed = SemimountVerificationSchema.parse(JSON.parse(response.text ?? ''));
+        return { parsed, response };
+      } catch (error) {
+        const reason = error instanceof z.ZodError
+          ? error.issues.map(issue => issue.path.join('.') || 'root').join(', ')
+          : 'incomplete JSON';
+        const finish = response.candidates?.[0]?.finishReason ?? 'unspecified';
+        throw Object.assign(new Error(`Semi-mount verifier ${usedModel} returned an invalid verdict (${reason}, finish ${finish}).`), { status: 502 });
+      }
     },
     undefined,
     { hasFallbackModel,maxAttempts:candidates.length },
   );
 
-  if (!response.text) {
-    throw new Error('Vision verifier returned an empty response.');
-  }
-  const parsed = SemimountVerificationSchema.parse(JSON.parse(response.text));
   const { totalScore, pass } = evaluateSemimountScore(parsed);
   return {
     ...parsed,
