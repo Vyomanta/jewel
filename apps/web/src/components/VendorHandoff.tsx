@@ -36,7 +36,7 @@ export default function VendorHandoff({
   const report = job?.report ?? {};
   const cadReport = job?.cadReport ?? null;
   const watertight = Boolean(report.watertight || pCad?.qaPassed);
-  const estVolumeMm3 = Number((cadReport?.volumeMm3 as number | undefined) ?? 310);
+  const estVolumeMm3 = Number(pCad?.volumeMm3 ?? (cadReport?.volumeMm3 as number | undefined) ?? 310);
   const weights = estimateMetalWeights(estVolumeMm3);
   const hasAnyCadZip = Boolean(pCad?.zipUrl || job?.cadPackageUrl);
 

@@ -210,6 +210,7 @@ export type LabSession = {
     stlUrl: string;
     brepCount: number;
     stoneCount: number;
+    volumeMm3?: number;
     qaPassed: boolean;
     qaScore: number;
     autoAdjustments: string[];

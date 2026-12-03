@@ -53,7 +53,7 @@ function mergeParametricGroup(group: THREE.Object3D): {
   const cross = new THREE.Vector3();
   const instMat = new THREE.Matrix4();
   const combinedMat = new THREE.Matrix4();
-  let signedVolume = 0;
+  let totalVolumeMm3 = 0;
 
   group.updateMatrixWorld(true);
   group.traverse(obj => {
@@ -63,6 +63,7 @@ function mergeParametricGroup(group: THREE.Object3D): {
     const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
 
     const appendTransformed = (mat: THREE.Matrix4) => {
+      let meshSignedVol = 0;
       for (let t = 0; t < triCount; t++) {
         const i0 = idx ? idx.getX(t * 3) : t * 3;
         const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
@@ -72,8 +73,9 @@ function mergeParametricGroup(group: THREE.Object3D): {
         v2.fromBufferAttribute(pos, i2).applyMatrix4(mat);
         positions.push(v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z);
         cross.crossVectors(v1, v2);
-        signedVolume += v0.dot(cross) / 6.0;
+        meshSignedVol += v0.dot(cross) / 6.0;
       }
+      totalVolumeMm3 += Math.abs(meshSignedVol);
     };
 
     if (obj instanceof THREE.InstancedMesh) {
@@ -92,7 +94,7 @@ function mergeParametricGroup(group: THREE.Object3D): {
   geometry.computeVertexNormals();
   return {
     geometry,
-    volumeMm3: Math.abs(signedVolume),
+    volumeMm3: totalVolumeMm3,
     faceCount: Math.floor(positions.length / 9),
   };
 }

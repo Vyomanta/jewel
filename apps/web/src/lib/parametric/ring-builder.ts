@@ -207,7 +207,8 @@ function buildShankGeometry(
       const b = (i + 1) * ringStride + j;
       const c = (i + 1) * ringStride + (j + 1);
       const d = i * ringStride + (j + 1);
-      indices.push(a, b, d, b, c, d);
+      // Outward-facing CCW winding (positive signed volume for STL/Rhino/casting)
+      indices.push(a, d, b, b, d, c);
     }
   }
 

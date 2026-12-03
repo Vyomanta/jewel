@@ -149,6 +149,7 @@ describe('Expert Jewelry Router, Manufacturing QA Gate, Earring Studio & Native 
     const ringPkg = await exportParametricNurbsCadPackage({ spec: { kind: 'ring', dna: ringDna }, targetMetal: '18K Rose Gold' });
     expect((ringPkg.cadReport.roundTrip3dm as { verified: boolean; brepCount: number }).verified).toBe(true);
     expect((ringPkg.cadReport.roundTrip3dm as { brepCount: number }).brepCount).toBeGreaterThanOrEqual(5);
+    expect((ringPkg.cadReport.estimatedWeightsGrams as { gold18k: number }).gold18k).toBeGreaterThanOrEqual(2.0);
     const ringStepText = new TextDecoder().decode(ringPkg.masterStepBytes);
     expect(ringStepText).toContain('ISO-10303-21;');
     expect(ringStepText).toContain('SI_UNIT(.MILLI.,.METRE.)');

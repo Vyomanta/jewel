@@ -178,6 +178,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
         stlUrl,
         brepCount: (exported.cadReport.roundTrip3dm as { brepCount?: number } | undefined)?.brepCount ?? 0,
         stoneCount: Number(exported.cadReport.stoneCount ?? 0),
+        volumeMm3: Number(exported.cadReport.volumeMm3 ?? 0),
         qaPassed: exported.qaReport.passed,
         qaScore: exported.qaReport.score,
         autoAdjustments: exported.qaReport.autoAdjustments,
