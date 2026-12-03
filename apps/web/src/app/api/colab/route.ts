@@ -1,10 +1,8 @@
 import {timingSafeEqual,randomUUID} from 'node:crypto';
-import {readFile,appendFile,stat,rename} from 'node:fs/promises';
-import path from 'node:path';
 import sharp from 'sharp';
 import {z} from 'zod';
 import {body} from '@/lib/http';
-import {assetUrl,bridgeToken,deleteStoreFile,getJob,getSession,hasSessionFile,hash,jobPath,jobs,listStoreFiles,locked,readSessionFile,readStoreFile,saveJob,saveSession,sessionDir,useBlobStorage,writeSessionFile,writeStoreFile} from '@/lib/store';
+import {assetUrl,bridgeToken,deleteStoreFile,getJob,getSession,hasSessionFile,hash,jobs,listStoreFiles,locked,readSessionFile,readStoreFile,saveJob,saveSession,writeSessionFile,writeStoreFile} from '@/lib/store';
 import {nextRelayJob} from '@/lib/relay-queue';
 import {verifySemimountImage} from '@/lib/vision/flux-verify';
 export const runtime='nodejs';
@@ -21,7 +19,7 @@ export async function POST(request:Request){
   try{
     headers=cors(request);const token=await bridgeToken(),provided=request.headers.get('x-jewel-token')??'';
     if(provided.length!==token.length||!timingSafeEqual(Buffer.from(provided),Buffer.from(token)))return Response.json({error:'Invalid local bridge token.'},{status:401,headers});
-    const payload=z.object({action:z.enum(['heartbeat','offline','claim','progress','verify_semimount','chunk','complete','failed']),jobId:z.string().uuid().optional(),sessionId:z.string().uuid().optional(),leaseId:z.string().uuid().optional(),stage:z.string().max(200).optional(),data:z.string().max(500000).optional(),offset:z.number().int().min(0).optional(),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),report:z.record(z.string(),z.unknown()).optional(),processed:z.string().max(3_000_000).optional(),prompt:z.string().max(1800).optional(),error:z.string().max(3000).optional()}).parse(await body(request,4*1024*1024));
+    const payload=z.object({action:z.enum(['heartbeat','offline','claim','progress','verify_semimount','chunk','complete','failed']),jobId:z.string().uuid().optional(),sessionId:z.string().uuid().optional(),leaseId:z.string().uuid().optional(),stage:z.string().max(200).optional(),data:z.string().max(2_600_000).optional(),offset:z.number().int().min(0).max(30*1024*1024).optional(),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),report:z.record(z.string(),z.unknown()).optional(),processed:z.string().max(3_000_000).optional(),prompt:z.string().max(1800).optional(),error:z.string().max(3000).optional()}).parse(await body(request,4*1024*1024));
     const touchStatus=async(phase:'ready'|'processing'|'offline',message:string,force=false)=>{
       const now=Date.now();
       if(!force&&phase===lastStatusPhase&&now-lastStatusWriteMs<30_000)return;
@@ -104,34 +102,23 @@ export async function POST(request:Request){
       if(payload.action==='failed'){job.status='failed';job.error=payload.error??'Colab reconstruction failed.';job.finishedAt=new Date().toISOString();await saveJob(job);return {ok:true};}
       const chunkPrefix=`jobs/chunks/${job.id}/`;
       if(payload.action==='chunk'){
-        const buffer=Buffer.from(payload.data??'','base64');if(!buffer.length||buffer.length>300000)throw new Error('Invalid model chunk.');
+        const buffer=Buffer.from(payload.data??'','base64');
+        if(!buffer.length||buffer.length>1_900_000)throw new Error('Invalid model chunk.');
         const off=payload.offset??0;
-        if(useBlobStorage()){
-          const pad=String(off).padStart(10,'0');
-          await writeStoreFile(`${chunkPrefix}${pad}.bin`,buffer,'application/octet-stream');
-          return {ok:true,offset:off+buffer.length};
-        }
-        const part=jobPath(job.id).replace(/\.json$/,'.model.part');
-        let length=0;try{length=(await stat(part)).size;}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
-        if(length!==off||length+buffer.length>30*1024*1024)throw new Error('Unexpected model offset or model too large.');
-        await appendFile(part,buffer);return {ok:true,offset:length+buffer.length};
+        if(off+buffer.length>30*1024*1024)throw new Error('Model too large.');
+        const pad=String(off).padStart(10,'0');
+        await writeStoreFile(`${chunkPrefix}${pad}.bin`,buffer,'application/octet-stream');
+        return {ok:true,offset:off+buffer.length};
       }
       if(!payload.sha256||!payload.report)throw new Error('Missing inference report or model checksum.');
-      let model:Buffer;
       const name=`metal-${job.id}.glb`;
-      if(useBlobStorage()){
-        const keys=(await listStoreFiles(chunkPrefix)).filter(k=>k.endsWith('.bin')).sort();
-        const parts=await Promise.all(keys.map(k=>readStoreFile(k)));
-        model=Buffer.concat(parts);
-        if(model.length<20||model.toString('ascii',0,4)!=='glTF'||model.readUInt32LE(4)!==2||model.readUInt32LE(8)!==model.length||hash(model)!==payload.sha256)throw new Error('Exported GLB failed integrity checks.');
-        await writeSessionFile(job.sessionId,name,model,'model/gltf-binary');
-        await Promise.all(keys.map(k=>deleteStoreFile(k).catch(()=>{})));
-      }else{
-        const part=jobPath(job.id).replace(/\.json$/,'.model.part');
-        model=await readFile(part);
-        if(model.length<20||model.toString('ascii',0,4)!=='glTF'||model.readUInt32LE(4)!==2||model.readUInt32LE(8)!==model.length||hash(model)!==payload.sha256)throw new Error('Exported GLB failed integrity checks.');
-        await rename(part,path.join(sessionDir(job.sessionId),name));
-      }
+      const keys=(await listStoreFiles(chunkPrefix)).filter(k=>k.endsWith('.bin')).sort();
+      if(!keys.length)throw new Error('Missing uploaded model chunks.');
+      const parts=await Promise.all(keys.map(k=>readStoreFile(k)));
+      const model=Buffer.concat(parts);
+      if(model.length>30*1024*1024||model.length<20||model.toString('ascii',0,4)!=='glTF'||model.readUInt32LE(4)!==2||model.readUInt32LE(8)!==model.length||hash(model)!==payload.sha256)throw new Error('Exported GLB failed integrity checks.');
+      await writeSessionFile(job.sessionId,name,model,'model/gltf-binary');
+      await Promise.all(keys.map(k=>deleteStoreFile(k).catch(()=>{})));
       if(payload.processed){
         const data=Buffer.from(payload.processed,'base64');
         const clean=await sharp(data,{limitInputPixels:2_000_000}).png().toBuffer();
