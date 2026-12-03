@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import type { Job, LabSession, Mode, Stone } from '@/lib/lab-schema';
 import { stonePolygon } from '@/lib/lab-schema';
+import {analyzeSavedSession} from '@/lib/analysis-recovery';
 import PipelineVerification from '@/components/PipelineVerification';
 import StoneReview from '@/components/StoneReview';
 import SemimountStep from '@/components/SemimountStep';
@@ -211,8 +212,8 @@ export default function Page() {
       }
       setSession(created);
       window.history.replaceState(null, '', `/?session=${created.id}`);
-      const analyzed = await api<LabSession>(`/api/sessions/${created.id}/analyze`, { method: 'POST' });
-      setSession(analyzed);
+      const analyzed = await analyzeSavedSession(created.id,{onProgress:message=>{setBusy(message);setNotice(message);}});
+      setSession(analyzed);setNotice('');
       const detectedStones = analyzed.analysis!.stones;
       setStones(detectedStones);
       setSelected(detectedStones.map(s => s.id));
@@ -240,7 +241,9 @@ export default function Page() {
         );
       }
     } catch (e) {
-      setError((e as Error).message);
+      setError((e as Error).message);setNotice('');
+      const savedId=new URLSearchParams(window.location.search).get('session');
+      if(savedId)try{setSession(await api<LabSession>(`/api/sessions/${savedId}`));}catch{/* Preserve the original error and saved image. */}
     } finally {
       setBusy('');
     }
@@ -655,9 +658,11 @@ export default function Page() {
               >
                 {busy ? <span className="spinner" /> : <Icon kind="layers" />}
                 {busy
-                  ? 'Starting pipeline…'
+                  ? (notice.includes('retry')?'Retrying saved photo…':'Analyzing saved photo…')
                   : session?.analysis
                     ? `${session.analysis.category.charAt(0).toUpperCase() + session.analysis.category.slice(1)} analyzed ✓`
+                    : session?.analysisStatus==='failed'
+                      ? 'Retry saved photo'
                     : autoBuildOnUpload
                       ? 'Upload & Build 3D Jewelry'
                       : 'Analyze jewelry & stones'}

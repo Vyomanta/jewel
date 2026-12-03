@@ -2,7 +2,7 @@ import { GoogleGenAI } from '@google/genai';
 import sharp from 'sharp';
 import { z } from 'zod';
 import type { Analysis } from '../lab-schema';
-import { requestVision } from '../vision-request';
+import { requestVision, visionModelCandidates } from '../vision-request';
 
 export const SettingArchitectureSchema = z.enum([
   'four_prong_basket',
@@ -278,7 +278,8 @@ export async function generateFluxSemimountPrompt(
   }
   const primaryModel = process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash';
   const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim() || '';
-  const hasFallbackModel = Boolean(fallbackModel && fallbackModel !== primaryModel);
+  const candidates=visionModelCandidates(primaryModel,fallbackModel);
+  const hasFallbackModel = candidates.length>1;
 
   const jpegInput = await sharp(imageBuffer, { limitInputPixels: 25_000_000 })
     .resize(1024, 1024, { fit: 'inside', withoutEnlargement: true })
@@ -296,7 +297,7 @@ export async function generateFluxSemimountPrompt(
 
   const response = await requestVision(
     attempt => {
-      usedModel = attempt > 0 && hasFallbackModel ? fallbackModel : primaryModel;
+      usedModel = candidates[attempt]??primaryModel;
       return ai.models.generateContent({
         model: usedModel,
         contents: [
@@ -317,7 +318,7 @@ export async function generateFluxSemimountPrompt(
       });
     },
     undefined,
-    { hasFallbackModel },
+    { hasFallbackModel,maxAttempts:candidates.length },
   );
 
   const durationMs = Date.now() - started;

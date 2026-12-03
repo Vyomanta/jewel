@@ -5,7 +5,7 @@ import { AnalysisSchema, type Analysis, type LabSession, type Stone } from './la
 import { hash, readSessionFile, writeSessionFile } from './store';
 import { JewelryBlueprintSchema } from '../../../../packages/blueprint-schema/src/index';
 import { HttpError } from './http';
-import { requestVision, isVisionTimeout } from './vision-request';
+import { requestVision, isVisionTimeout, visionModelCandidates } from './vision-request';
 import { buildCropRefinementPrompt, buildUniversalJewelryPrompt } from './vision/prompts';
 import {
   CropRefinementResponseSchema,
@@ -66,7 +66,9 @@ export async function analyze(session: LabSession, auditAttempt = 1, auditFeedba
   const primaryModel = process.env.GEMINI_MODEL;
   if (!primaryModel) throw new Error('Choose GEMINI_MODEL in the server environment.');
   const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim() || '';
-  const hasFallbackModel = Boolean(fallbackModel && fallbackModel !== primaryModel);
+  const candidates=visionModelCandidates(primaryModel,fallbackModel);
+  const hasFallbackModel=candidates.length>1;
+  const providerAttempts:Array<{model:string;status:number|null;timeout:boolean}>=[];
 
   const image = await readSessionFile(session.id, 'reference.png');
   // Send a compact high-clarity JPEG to Gemini (5-10x smaller than raw PNG, much lower 503/latency)
@@ -85,7 +87,7 @@ export async function analyze(session: LabSession, auditAttempt = 1, auditFeedba
   try {
     const started = Date.now();
     const response = await requestVision(attempt => {
-      model = attempt > 0 && hasFallbackModel ? fallbackModel : activeModel;
+      model = candidates[attempt]??activeModel;
       return ai.models.generateContent({
         model,
             contents: [{ role: 'user', parts: [{ text: buildUniversalJewelryPrompt(session.targetDimensionMm ?? session.referenceDiameter) + (auditFeedback ? `\nINDEPENDENT AUDIT CORRECTIONS: ${auditFeedback}\nReinspect the original and repair supported errors.` : '') }, { inlineData: { mimeType: 'image/jpeg', data: pass1Jpeg.toString('base64') } }] }],
@@ -96,13 +98,14 @@ export async function analyze(session: LabSession, auditAttempt = 1, auditFeedba
           maxOutputTokens: 16000,
         },
       });
-    }, undefined, { hasFallbackModel });
+    }, undefined, { hasFallbackModel,maxAttempts:candidates.length,onFailure:(error)=>{providerAttempts.push({model,status:(error as {status?:number}).status??null,timeout:isVisionTimeout(error)});} });
     activeModel = model; // If Pass 1 fell back on 429, keep Pass 2 on the working fallback model.
     text = response.text;
     usageLog.push(extractUsage('pass1_whole_jewelry', model, response, Date.now() - started));
   } catch (e) {
     const code = (e as { status?: number }).status;
     const diagnostic = {
+      attempts: providerAttempts,
       status: code ?? null,
       name: (e as Error).name,
       model,
@@ -380,9 +383,10 @@ function sanitizeRawAnalysis(raw: unknown): unknown {
         const cropJpeg = await sharp(buffer).jpeg({ quality: 90 }).toBuffer();
         const started = Date.now();
         let cropModel = activeModel;
-        const canCropFallback = hasFallbackModel && activeModel !== fallbackModel;
+        const cropCandidates=visionModelCandidates(activeModel,fallbackModel);
+        const canCropFallback = cropCandidates.length>1;
         const response = await requestVision(attempt => {
-          cropModel = attempt > 0 && canCropFallback ? fallbackModel : activeModel;
+          cropModel = cropCandidates[attempt]??activeModel;
           return ai.models.generateContent({
             model: cropModel,
             contents: [{ role: 'user', parts: [{ text: buildCropRefinementPrompt(region.label, region.zoneType) }, { inlineData: { mimeType: 'image/jpeg', data: cropJpeg.toString('base64') } }] }],
@@ -393,7 +397,7 @@ function sanitizeRawAnalysis(raw: unknown): unknown {
               maxOutputTokens: 12000,
             },
           });
-        }, undefined, { hasFallbackModel: canCropFallback });
+        }, undefined, { hasFallbackModel: canCropFallback,maxAttempts:cropCandidates.length });
         activeModel = cropModel;
         usageLog.push(extractUsage(`pass2_crop_${region.id}`, cropModel, response, Date.now() - started));
         if (!response.text) continue;

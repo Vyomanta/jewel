@@ -12,7 +12,7 @@ export default function PipelineVerification({session,jobId}:{session:LabSession
       try{
         const current=await fetch(`/api/sessions/${session.id}`,{cache:'no-store'}).then(r=>r.json());
         const result=jobId?await fetch(`/api/jobs/${jobId}/audit`,{cache:'no-store'}).then(r=>r.json()):{};
-        if(!stopped)setGates({...result.gates,...(current.analysisGate?{analysis:current.analysisGate}:{})});
+        if(!stopped){const analysis=current.analysisGate??(current.analysisStatus?{stage:'analysis',status:current.analysisStatus==='failed'?'inconclusive':'checking',attempt:1,maxAttempts:3,score:null,defects:current.analysisError?[current.analysisError]:[],inputHash:current.sha256,checkedAt:current.analysisStartedAt??current.createdAt,actionTaken:current.analysisStatus==='failed'?'Retry this saved photo; the upload is preserved.':'Reading the saved photograph…'}:undefined);setGates({...result.gates,...(analysis?{analysis}:{})});}
       }catch{/* Keep last recorded verdict; no optimistic pass. */}
     };
     void refresh();const timer=setInterval(refresh,6000);window.addEventListener('jewel-pipeline-updated',refresh);

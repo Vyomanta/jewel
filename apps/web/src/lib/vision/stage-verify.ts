@@ -2,7 +2,7 @@ import { GoogleGenAI } from '@google/genai';
 import sharp from 'sharp';
 import { z } from 'zod';
 import type { Analysis } from '../lab-schema';
-import { requestVision } from '../vision-request';
+import { requestVision, visionModelCandidates } from '../vision-request';
 
 export const StageVerdictSchema = z.object({
   checks: z.array(z.object({ name: z.string(), score: z.number().int().min(0).max(2), evidence: z.string() })).min(5).max(5),
@@ -24,18 +24,19 @@ export async function verifyStage(instruction: string, images: Buffer[]): Promis
   const primary = process.env.GEMINI_CRITIC_MODEL?.trim() || process.env.GEMINI_MODEL?.trim();
   if (!primary) throw new Error('Configure GEMINI_MODEL or GEMINI_CRITIC_MODEL for verification.');
   const fallback = process.env.GEMINI_FALLBACK_MODEL?.trim();
+  const candidates=visionModelCandidates(primary,fallback);
   const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY, httpOptions: { timeout: 60_000, retryOptions: { attempts: 1 } } });
   const buffers = await Promise.all(images.map(b => sharp(b, { limitInputPixels: 25_000_000 }).resize(1280, 1280, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 92 }).toBuffer()));
   const schema = JSON.parse(JSON.stringify(z.toJSONSchema(StageVerdictSchema)), (key, val) => ['$schema','minItems','maxItems','minimum','maximum','minLength','maxLength'].includes(key) ? undefined : val);
   let model = primary;
   const started = Date.now();
   const response = await requestVision(attempt => {
-    model = attempt > 0 && fallback ? fallback : primary;
+    model = candidates[attempt]??primary;
     return ai.models.generateContent({ model, contents: [{ role: 'user', parts: [
       { text: `${instruction}\nReturn exactly FIVE scored checks (0=wrong, 1=uncertain or imperfect, 2=visibly correct), with specific evidence. Set inconclusive=true when evidence cannot establish the required visible feature. Do not assume that a plausible generated result is faithful. Hidden geometry is inferred, never measured. Any invented/missing design element sets hallucinationDetected=true. List actionable defects and a precise correction. Choose retryStage=same_stage for locally fixable errors, semimount for visibly incorrect conditioning, analysis for incorrect interpretation, or needs_input when the original lacks necessary evidence. Never request an invented new camera angle as factual evidence. An unavailable or uncertain check is not a pass.` },
       ...buffers.map(b => ({ inlineData: { mimeType: 'image/jpeg', data: b.toString('base64') } })),
     ] }], config: { responseMimeType: 'application/json', responseJsonSchema: schema, temperature: 0, maxOutputTokens: 4000 } });
-  }, undefined, { hasFallbackModel: Boolean(fallback && fallback !== primary) });
+  }, undefined, { hasFallbackModel: candidates.length>1,maxAttempts:candidates.length });
   if (!response.text) throw new Error('Vision verifier returned no verdict. The stage remains unverified.');
   const raw = StageVerdictSchema.parse(JSON.parse(response.text));
   return { ...raw, ...evaluateStageVerdict(raw), usage: { model, totalTokenCount: response.usageMetadata?.totalTokenCount ?? null, durationMs: Date.now() - started } };

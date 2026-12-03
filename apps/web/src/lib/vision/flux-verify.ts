@@ -1,7 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 import sharp from 'sharp';
 import { z } from 'zod';
-import { requestVision } from '../vision-request';
+import { requestVision, visionModelCandidates } from '../vision-request';
 import { sanitizeFluxPrompt } from './flux-prompt';
 
 export const SemimountVerificationSchema = z.object({
@@ -68,7 +68,8 @@ export async function verifySemimountImage(
   }
   const primaryModel = process.env.GEMINI_CRITIC_MODEL?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash';
   const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim() || '';
-  const hasFallbackModel = Boolean(fallbackModel && fallbackModel !== primaryModel);
+  const candidates=visionModelCandidates(primaryModel,fallbackModel);
+  const hasFallbackModel = candidates.length>1;
 
   const [origJpeg, semiJpeg] = await Promise.all([
     sharp(originalBuffer, { limitInputPixels: 25_000_000 })
@@ -118,7 +119,7 @@ export async function verifySemimountImage(
   let usedModel = primaryModel;
   const response = await requestVision(
     attempt => {
-      usedModel = attempt > 0 && hasFallbackModel ? fallbackModel : primaryModel;
+      usedModel = candidates[attempt]??primaryModel;
       return ai.models.generateContent({
         model: usedModel,
         contents: [
@@ -140,7 +141,7 @@ export async function verifySemimountImage(
       });
     },
     undefined,
-    { hasFallbackModel },
+    { hasFallbackModel,maxAttempts:candidates.length },
   );
 
   if (!response.text) {

@@ -184,6 +184,7 @@ export type LabSession = {
   diagrams?: { name: string; url: string; detail: string }[];
   views?: { name: string; url: string }[]; proxyRevision?: string; proxyParams?: ProxyParams;
   proxyUrl?: string; wireframeUrl?: string; analysisStartedAt?: string; analysisStatus?: 'processing' | 'failed' | 'completed'; analysisError?: string;
+  analysisRetryable?: boolean;
 };
 export const SessionId = z.string().uuid();
 
