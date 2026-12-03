@@ -53,6 +53,7 @@ from trellis2_conditioning import (  # noqa: E402
     render_metal_contact_sheet,
     polygon_stone_mask,
     apply_recessed_metal_seat,
+    center_stone_edit,
 )
 
 # --- Environment config passed by the thin Colab launcher ---
@@ -111,7 +112,7 @@ def get_vram_gib() -> float:
 def post_api(payload: dict[str, Any], timeout: int = 120) -> dict[str, Any]:
     req = urllib.request.Request(
         API,
-        data=json.dumps({**payload, "workerProtocol": 2, "semimountRecoveryVersion": 2}).encode("utf-8"),
+        data=json.dumps({**payload, "workerProtocol": 2, "semimountRecoveryVersion": 3}).encode("utf-8"),
         headers={
             "X-Jewel-Token": BRIDGE_TOKEN,
             "Content-Type": "application/json",
@@ -277,20 +278,17 @@ class WarmModelPool:
             self.rembg_session = new_session("u2net")
         return self.rembg_session
 
-    def prepare_clean_rgba(self, original: Image.Image, stone_mask: Image.Image | None = None) -> Image.Image:
+    def cutout(self, original: Image.Image) -> Image.Image:
         from rembg import remove
-        import numpy as np
 
         rgb = original.convert("RGB")
         rgb.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
         cutout = remove(rgb, session=self.get_rembg_session())
         cutout = rescue_blurry_ring_alpha(rgb, cutout)
-        cutout = strip_bottom_drop_shadow(cutout)
-        if stone_mask is not None:
-            # Both images still use the source frame here, before center-padding changes coordinates.
-            mask = stone_mask.resize(rgb.size, Image.Resampling.NEAREST)
-            cutout, _ = apply_recessed_metal_seat(cutout, np.asarray(mask), feather_radius=0.7)
-        return center_pad_rgba(cutout, target_size=1024, margin_ratio=0.08)
+        return strip_bottom_drop_shadow(cutout)
+
+    def prepare_clean_rgba(self, original: Image.Image) -> Image.Image:
+        return center_pad_rgba(self.cutout(original), target_size=1024, margin_ratio=0.08)
 
     def _load_flux_into_ram(self, model_id: str, save_stage) -> Any:
         import torch
@@ -463,11 +461,19 @@ def run_flux_edit(
     ], axis=0)
     corner_lum = float(np.mean(0.299 * corners[:, 0] + 0.587 * corners[:, 1] + 0.114 * corners[:, 2]))
     corner_std = float(np.std(corners))
-    if stone_mask is None and corner_lum < 55.0 and corner_std < 30.0:
+    edit_mask = None
+    if stone_mask is not None:
+        clean, edit_mask = center_stone_edit(pool.cutout(original), stone_mask)
+        preserved = Image.new("RGB", clean.size, "white")
+        preserved.paste(clean, mask=clean.getchannel("A"))
+        guide, _ = apply_recessed_metal_seat(clean, np.asarray(edit_mask), feather_radius=0.7)
+        rgb_in = Image.new("RGB", clean.size, "white")
+        rgb_in.paste(guide, mask=guide.getchannel("A"))
+    elif corner_lum < 55.0 and corner_std < 30.0:
         rgb_in = original.convert("RGB")
         rgb_in.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
     else:
-        clean_rgba = pool.prepare_clean_rgba(original, stone_mask)
+        clean_rgba = pool.prepare_clean_rgba(original)
         white_bg = Image.new("RGB", clean_rgba.size, (255, 255, 255))
         white_bg.paste(clean_rgba, mask=clean_rgba.getchannel("A"))
         rgb_in = white_bg
@@ -510,10 +516,14 @@ def run_flux_edit(
         flux_mode = "cpu_offload"
         edited = _invoke(pipe, True)
 
+    if edit_mask is not None:
+        # FLUX may redraw the entire setting. Only its proposed seat interiors
+        # enter this candidate. The normal visual audit checks the composite.
+        edited = Image.composite(edited.convert("RGB"), preserved, edit_mask)
     return edited, flux_mode, swap_s
 
 
-def run_local_correction(pool, full_photo, job, prompt, seed, save_stage):
+def run_local_correction(pool, full_photo, job, prompt, seed, save_stage, model_id=BASE_FLUX_MODEL):
     """Guide FLUX with the detected stone interiors. Only the generated image is sent for approval."""
     stones = job.get("stones") or []
     mask = None
@@ -536,7 +546,7 @@ def run_local_correction(pool, full_photo, job, prompt, seed, save_stage):
     if mask is not None:
         prompt = ("The subdued stone interiors mark the editing regions. Render the visible metal rims and prongs "
                   "around empty seats in their original locations. " + prompt)
-    return run_flux_edit(pool, photo, prompt, BASE_FLUX_MODEL, seed, save_stage, stone_mask=mask)
+    return run_flux_edit(pool, photo, prompt, model_id, seed, save_stage, stone_mask=mask)
 
 
 def bake_glb_isolated(mesh: Any, work_dir: Path, glb_path: Path, dec_target: int, tex_size: int, save_stage) -> str:
@@ -721,10 +731,10 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
                     cand, flux_mode, swap_s = cached, "saved_candidate", 0.0
                     if g1_idx == 2:
                         model_to_use = "saved-third-candidate"
-                elif g1_idx == 2:
-                    save_stage("Step 3: generating the corrected semi-mount on Colab L4...")
+                elif g1_idx == 2 or (g1_idx == 0 and job.get("stones")):
+                    save_stage("Step 3: editing the detected stone regions on Colab L4...")
                     cand, flux_mode, swap_s = run_local_correction(
-                        pool, full_photo, job, cur_prompt, int(job.get("seed", 42)) + 146, save_stage)
+                        pool, full_photo, job, cur_prompt, int(job.get("seed", 42)) + g1_idx * 73, save_stage, model_to_use)
                 else:
                     cand, flux_mode, swap_s = run_flux_edit(pool, raw_original, cur_prompt, model_to_use, int(job.get("seed", 42)) + g1_idx * 73, save_stage)
                 flux_swap_total += swap_s

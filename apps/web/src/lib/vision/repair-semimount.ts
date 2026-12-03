@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import sharp from 'sharp';
-import {assetUrl,getJob,getSession,hash,jobs,locked,readSessionFile,saveJob,writeSessionFile} from '../store';
+import {assetUrl,getJob,getSession,hasSessionFile,hash,jobs,locked,readSessionFile,saveJob,writeSessionFile} from '../store';
 import {HttpError} from '../http';
 import {requireGate} from '../pipeline';
 import {canInspectResiduals} from '../relay-queue';
@@ -30,21 +30,35 @@ export async function repairResidualStones(id:string){
     return latest;
   };
   let operation='read the saved metal image';
+  let inspected:{sourceHash:string;sourceAttempt:number;reportUrl?:string}|undefined;
   try{
-    const prev=JSON.parse((await readSessionFile(sid,`gate1-verify-${id}-3.json`)).toString()) as SemimountVerificationResult;
-    if(prev.diamondsRemoved!==1||prev.metalColorMatch!==2||Math.min(prev.shankAndHoleIntact,prev.headAndProngFidelity)<1)
-      throw new HttpError('The previous image needs broader design corrections. Local seat repair is unsuitable.',422);
-    const image=await readSessionFile(sid,`semimount-proof-${id}-3.png`);
-    if(hash(image)!==source.inputHash)throw new HttpError('Saved conditioning evidence has changed.',409);
+    // A later retry can destroy hardware that an earlier image preserved.
+    const candidates=await Promise.all([3,2,1].map(async attempt=>{
+      const file=`gate1-verify-${id}-${attempt}.json`;
+      if(attempt!==3 && !await hasSessionFile(sid,file))return null;
+      const verdict=JSON.parse((await readSessionFile(sid,file)).toString()) as SemimountVerificationResult & {inputHash?:string};
+      const defects=verdict.defects??(attempt===3?source.defects:[]);
+      if(verdict.diamondsRemoved>=2 || verdict.metalColorMatch!==2 || Math.min(verdict.shankAndHoleIntact,verdict.headAndProngFidelity)<1 ||
+        !defects.some(d=>/diamond|gemstone|faceted|residual stone/i.test(d)))return null;
+      return {attempt,expectedHash:attempt===3?source.inputHash:verdict.inputHash,
+        fidelity:verdict.shankAndHoleIntact+verdict.headAndProngFidelity,removed:verdict.diamondsRemoved};
+    }));
+    const best=candidates.filter(c=>c!==null).sort((a,b)=>b.fidelity-a.fidelity||b.removed-a.removed||b.attempt-a.attempt)[0];
+    if(!best)throw new HttpError('None of the three metal images has a setting suitable for local gemstone removal.',422);
+    const image=await readSessionFile(sid,`semimount-proof-${id}-${best.attempt}.png`);
+    const sourceHash=hash(image);
+    if(best.expectedHash && sourceHash!==best.expectedHash)throw new HttpError('Saved conditioning evidence has changed.',409);
+    inspected={sourceHash,sourceAttempt:best.attempt};
     const frame=await readFrame(image),regions=enclosedRegions(frame);
     if(!regions.length||regions.length>240)throw new HttpError('Small seat interiors could not be isolated reliably. Review the saved proof.',422);
     operation='classify the magnified crops';
     const classified=await inspectRegions(image,frame,regions);
     const {output,edits}=transferSeatInteriors(frame,regions,classified.flatMap(r=>r.stones),classified.flatMap(r=>r.emptySeats));
-    const record={sourceHash:source.inputHash,method:'Inferred preview using visible seat interiors on the same generated image',
+    const record={sourceHash,sourceAttempt:best.attempt,method:'Inferred preview using visible seat interiors on the same generated image',
       regions:regions.map(({pixels,...box})=>({...box,area:pixels.length})),classified,edits};
     operation='save the crop inspection';
     await writeSessionFile(sid,reportName,JSON.stringify(record),'application/json');
+    inspected.reportUrl=reportUrl;
     if(!edits.length)throw new HttpError('No confidently identified residual and usable empty-seat reference were found together.',422);
     const candidate=await sharp(output,{raw:{width:frame.width,height:frame.height,channels:3}}).png().toBuffer();
     await writeSessionFile(sid,proof,candidate,'image/png');
@@ -62,7 +76,7 @@ export async function repairResidualStones(id:string){
       if(verdict.pass && (await jobs()).some(j=>j.id!==id&&j.sessionId===sid&&['processing','queued'].includes(j.status)))
         throw new HttpError('Another reconstruction is active for this study.',409);
       const message=verdict.pass?'Repaired metal image passed. Queued for 3D.':`Metal image still needs review: ${verdict.defects.join(', ')||'incomplete evidence'}`;
-      latest.residualRepair={...job.residualRepair!,status:verdict.pass?'passed':'failed',message,editedRegions:edits.length,reportUrl,proofUrl};
+      latest.residualRepair={...job.residualRepair!,sourceHash,sourceAttempt:best.attempt,status:verdict.pass?'passed':'failed',message,editedRegions:edits.length,reportUrl,proofUrl};
       latest.gates={...latest.gates,semimount:{stage:'semimount',status:verdict.pass?'passed':'failed',attempt:4,maxAttempts:4,
         score:verdict.totalScore,inputHash:hash(candidate),checkedAt:new Date().toISOString(),defects:verdict.defects,proofUrl,actionTaken:message}};
       await writeSessionFile(sid,`gate1-verify-${id}-4.json`,JSON.stringify(verdict),'application/json');
@@ -78,7 +92,7 @@ export async function repairResidualStones(id:string){
     const reason=error instanceof Error ? error.message.replace(/https?:\/\/\S+|AIza[\w-]+|(?:key|token)=\S+/gi,'[redacted]').slice(0,260) : 'unknown error';
     const message=terminal?error.message:`Could not ${operation}: ${reason}`;
     console.warn('Residual repair stopped',id,operation,reason);
-    latest.residualRepair={...job.residualRepair!,status:terminal?'failed':'inconclusive',message};
+    latest.residualRepair={...job.residualRepair!,...inspected,status:terminal?'failed':'inconclusive',message};
     await saveJob(latest);
     if(!terminal)throw new HttpError(message,503);
     return latest;

@@ -529,3 +529,11 @@ their provenance or claim that their outputs meet production requirements.
 - Type checking and all 126 web tests passed. Focused route regressions cover a rejected whole-image verdict, rejection at high magnification, an accepted handoff, outside-mask pixel identity, and rejection of changed worker input. Generalization to other photos and categories remains unverified.
 - Optimized production build passed.
 - Production initially returned an inconclusive 503 before saving the inspection. Added font-independent numeric crop labels, bounded retry of invalid label sets and operation-level diagnostics. The eight focused bridge regressions passed.
+
+## 2026-12-03 — Protect visible metal during gemstone removal
+
+- Checked the three saved image audits for job bc40c332. The pink halo ring passed analysis on its second check. The image generator then lost the halo shape, retained the diamonds, and changed the shoulder pavé into a rope pattern across successive attempts. Each image scored 4/10. TRELLIS did not run.
+- The warm worker now restricts the first FLUX edit with detected stones and the final masked correction to the aligned stone interiors. Pixels outside the mask come from the photographed setting after background removal and framing. The server requires the updated worker for fresh FLUX jobs. An already verified repair can still be picked up by the previous worker.
+- The saved-image repair compares the three available verdicts before selecting a candidate. A local replay of the actual second image used one real vision call to inspect 28 regions (1,283 reported tokens). It found no suitable stone and donor combination. The saved images yielded no approved repair.
+- Selecting a replacement clears the old job and verification display. A build from a displayed metal image uses its saved image digest for both the Colab relay and the offline bundle. Added coverage for changed and missing image bytes, earlier saved candidates and metal pixels outside the correction mask.
+- Type checking, 129 web tests and 15 Python worker/conditioning tests passed. A new live GPU output for this design and results for earrings and bracelets remain unverified.

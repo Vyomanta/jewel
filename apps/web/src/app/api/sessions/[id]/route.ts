@@ -3,7 +3,7 @@ import {getSession,saveSession,writeSessionFile,jobs,publicJob,hash} from '@/lib
 import {body,failure} from '@/lib/http';
 import {JewelryCategorySchema} from '@/lib/lab-schema';
 
-export async function GET(_:Request,ctx:{params:Promise<{id:string}>}){try{const session=await getSession((await ctx.params).id);const latest=(await jobs()).filter(j=>j.sessionId===session.id&&j.analysisRevision===session.analysisRevision).sort((a,b)=>b.createdAt.localeCompare(a.createdAt))[0];return Response.json({...session,...latest?{latestJob:publicJob(latest)}:{}},{headers:{'Cache-Control':'no-store'}});}catch(e){return failure(e);}}
+export async function GET(_:Request,ctx:{params:Promise<{id:string}>}){try{const session=await getSession((await ctx.params).id);const latest=(await jobs()).filter(j=>j.sessionId===session.id&&j.analysisRevision===session.analysisRevision&&(!session.semimountSelectedAt||j.createdAt>=session.semimountSelectedAt)).sort((a,b)=>b.createdAt.localeCompare(a.createdAt))[0];return Response.json({...session,...latest?{latestJob:publicJob(latest)}:{}},{headers:{'Cache-Control':'no-store'}});}catch(e){return failure(e);}}
 
 const PatchSchema=z.object({
   category:JewelryCategorySchema.optional(),

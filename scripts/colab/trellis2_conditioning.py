@@ -178,6 +178,15 @@ def center_pad_rgba(rgba_image: Image.Image, target_size: int = 1024, margin_rat
     return canvas
 
 
+def center_stone_edit(cutout: Image.Image, stone_mask: Image.Image) -> tuple[Image.Image, Image.Image]:
+    """Apply the same foreground crop and padding to the photo and its edit regions."""
+    mask = stone_mask.convert("L").resize(cutout.size, Image.Resampling.NEAREST)
+    mask_frame = Image.merge("RGBA", (mask, mask, mask, cutout.getchannel("A")))
+    centered_mask = center_pad_rgba(mask_frame).getchannel("R")
+    # Lanczos ringing just beyond a contour must not grant editing permission.
+    return center_pad_rgba(cutout), centered_mask.point(lambda p: 255 if p >= 128 else 0)
+
+
 def crop_primary_item(
     image: Image.Image,
     crop_box: list[float] | tuple[float, float, float, float],

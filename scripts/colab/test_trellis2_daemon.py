@@ -15,6 +15,28 @@ import trellis2_daemon as daemon
 
 
 class TestTrellis2Daemon(unittest.TestCase):
+    def test_local_flux_redraw_is_clipped_to_stone_interiors(self) -> None:
+        cutout = daemon.Image.new("RGBA", (100, 80))
+        cutout.paste((180, 105, 61, 255), (16, 20, 85, 70))
+        mask = daemon.Image.new("L", (200, 160))
+        mask.paste(255, (74, 74, 94, 94))
+        pool = Mock()
+        pool.cutout.return_value = cutout
+        from contextlib import nullcontext
+        torch = SimpleNamespace(Generator=Mock(), inference_mode=nullcontext, cuda=SimpleNamespace(synchronize=Mock()))
+        pool.get_flux.return_value = (Mock(return_value=SimpleNamespace(images=[daemon.Image.new("RGB", (1024, 1024), "blue")])), "test", 0)
+        pool.is_flux_offloaded.return_value = True
+        with patch.dict("sys.modules", {"torch":torch}):
+            result, _, _ = daemon.run_flux_edit(pool, cutout, "Remove stones", "base", 1, lambda _:None, stone_mask=mask)
+        clean, aligned = daemon.center_stone_edit(cutout, mask)
+        source = daemon.Image.new("RGB", clean.size, "white")
+        source.paste(clean, mask=clean.getchannel("A"))
+        import numpy as np
+        region = np.asarray(aligned)>0
+        self.assertTrue(region.any())
+        self.assertTrue(np.array_equal(np.asarray(result)[~region], np.asarray(source)[~region]))
+        self.assertTrue((np.asarray(result)[region] == [0, 0, 255]).all())
+
     def test_resumed_quota_job_generates_only_image_three_and_blocks_3d_on_rejection(self) -> None:
         source = io.BytesIO()
         photo = daemon.Image.new("RGB", (40, 50), "white")

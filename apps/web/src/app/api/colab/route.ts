@@ -74,12 +74,14 @@ export async function POST(request:Request){
         if(payload.workerProtocol!==2)throw new Error('This app requires the verified pipeline worker. Stop and restart the latest OneClick Colab cell before processing uploads.');
         const all=await jobs();
         if(all.some(j=>j.status==='processing'&&j.startedAt&&Date.now()-Date.parse(j.startedAt)<1200000))return {job:null,message:'A GPU job is already running.'};
-        const eligible=all.filter(j=>j.generateOpenSourceSemimount?(payload.semimountRecoveryVersion??0)>=2:!j.resumeSemimountAttempt);
+        const eligible=all.filter(j=>j.generateOpenSourceSemimount
+          ? (payload.semimountRecoveryVersion??0)>=(j.residualRepair?.status==='passed'?2:3)
+          : !j.resumeSemimountAttempt);
         const scope={...(payload.jobId?{jobId:payload.jobId}:{}),...(payload.sessionId?{sessionId:payload.sessionId}:{})};
         const job=nextRelayJob(eligible,scope);
         if(!job){
           const waiting=nextRelayJob(all,scope);
-          const message=waiting?'A semi-mount is queued. Stop and rerun the OneClick cell to load the local FLUX correction.':'Colab L4 connected and watching for uploads.';
+          const message=waiting?'A metal image is queued. Stop and rerun the OneClick worker cell to load the update that protects the setting during edits.':'Colab L4 connected and watching for uploads.';
           await touchStatus('ready',message);
           return {job:null,message};
         }
@@ -98,12 +100,22 @@ export async function POST(request:Request){
           return {job:{...job,primaryCropBox:null,useSemimount:true,isSemimount:true,generateOpenSourceSemimount:false,
             shankStyle:session.analysis?.ring.shankStyle,original:accepted.toString('base64'),views,proxyRevision:session.proxyRevision??null}};
         }
-        if(job.mode==='single'&&job.useSemimount&&await hasSessionFile(session.id,'semimount.png')){
-          sourceFile='semimount.png';isSemimount=true;
+        if(job.mode==='single'&&job.useSemimount){
+          sourceFile=job.semimountInputHash?`semimount-${job.semimountInputHash.slice(0,16)}.png`:'semimount.png';
+          isSemimount=true;
         }
-        const original=(await readSessionFile(session.id,sourceFile)).toString('base64');
+        const input=await readSessionFile(session.id,sourceFile).catch(async error=>{
+          if(isSemimount && !await hasSessionFile(session.id,sourceFile))return null;
+          throw error;
+        });
+        if(!input || job.semimountInputHash && hash(input)!==job.semimountInputHash){
+          job.status='failed';job.finishedAt=new Date().toISOString();delete job.leaseId;
+          job.error='The selected metal image is missing or has changed. Upload it again before building.';
+          await saveJob(job);return {job:null,message:job.error};
+        }
+        const original=input.toString('base64');
         await saveJob(job);
-        return {job:{...job,shankStyle:session.analysis?.ring.shankStyle,isSemimount,original,views,proxyRevision:session.proxyRevision??null}};
+        return {job:{...job,...(isSemimount?{primaryCropBox:null}:{}),shankStyle:session.analysis?.ring.shankStyle,isSemimount,original,views,proxyRevision:session.proxyRevision??null}};
       }
       if(!payload.jobId||!payload.leaseId)throw new Error('Missing job lease.');
       const job=await getJob(payload.jobId);

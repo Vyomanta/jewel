@@ -44,6 +44,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
         semimountUrl: assetUrl(session.id, filename),
         semimountModel: 'user-uploaded-semimount',
         semimountRevision: rev,
+        semimountSelectedAt: new Date().toISOString(),
       };
       await saveSession(updated);
       return Response.json(updated);
@@ -58,6 +59,7 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
       semimountUrl: result.semimountUrl,
       semimountModel: result.semimountModel,
       semimountRevision: result.semimountRevision,
+      semimountSelectedAt: new Date().toISOString(),
       ...(hint ? { semimountHint: hint } : {}),
     };
     await saveSession(updated);

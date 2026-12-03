@@ -14,6 +14,7 @@ vi.mock('../store', () => ({
   saveJob:async (job:Job)=>{state.job=structuredClone(job);},
   hash:(b:Buffer)=>createHash('sha256').update(b).digest('hex'),
   readSessionFile:async (_:string, name:string)=>state.files.get(name),
+  hasSessionFile:async (_:string, name:string)=>state.files.has(name),
   writeSessionFile:async (_:string, name:string, data:Buffer|string)=>state.files.set(name,Buffer.from(data)),
   readStoreFile:async (key:string)=>state.files.get(key),
   writeStoreFile:async (key:string,data:Buffer|string)=>state.files.set(key,Buffer.from(data)),
@@ -76,7 +77,21 @@ it('requeues the interrupted legacy job at image two under a new lease, preservi
   expect(state.job.leaseId).toBeUndefined();expect(state.job.gates.semimount?.score).toBe(4);
   expect(await (await post('claim',{})).json()).toMatchObject({job:null});
   expect(await (await post('claim',{semimountRecoveryVersion:1})).json()).toMatchObject({job:null});
-  expect(await (await post('claim',{semimountRecoveryVersion:2})).json()).toMatchObject({job:{id,resumeSemimountAttempt:2}});
+  expect(await (await post('claim',{semimountRecoveryVersion:2})).json()).toMatchObject({job:null});
+  expect(await (await post('claim',{semimountRecoveryVersion:3})).json()).toMatchObject({job:{id,resumeSemimountAttempt:2}});
+});
+it.each(['intact','missing','changed'])('uses the selected metal file even after another upload: %s',async condition=>{
+  const selected=await png(), sha256=digest(selected);
+  state.job={...state.job,status:'queued',useSemimount:true,generateOpenSourceSemimount:false,semimountInputHash:sha256};
+  state.files.set('semimount.png',Buffer.from('a later upload'));
+  if(condition!=='missing')state.files.set(`semimount-${sha256.slice(0,16)}.png`,condition==='intact'?selected:Buffer.from('changed'));
+  const result=await (await post('claim',{})).json();
+  if(condition==='intact'){
+    expect(result.job).toMatchObject({original:selected.toString('base64'),isSemimount:true,primaryCropBox:null});
+  }else{
+    expect(result.job).toBeNull();
+    expect(state.job.status).toBe('failed');
+  }
 });
 it('returns pending for a duplicate request while the critic is still checking the same hash',async ()=>{
   const image=await png(), sha256=digest(image);
@@ -100,11 +115,18 @@ it.each(['global rejection','macro rejection','pass'])('keeps metal pixels intac
   state.files.set(`semimount-proof-${id}-3.png`,image);
   state.files.set(`gate1-verify-${id}-3.json`,Buffer.from(JSON.stringify({diamondsRemoved:1,metalColorMatch:2,shankAndHoleIntact:2,headAndProngFidelity:1})));
   state.job.status='failed';state.job.gates={semimount:{stage:'semimount',attempt:3,maxAttempts:3,status:'failed',score:4,defects:['Residual diamonds'],inputHash:digest(image),checkedAt:'now'}};
+  if(outcome==='pass'){
+    state.files.set(`gate1-verify-${id}-2.json`,Buffer.from(JSON.stringify({diamondsRemoved:0,metalColorMatch:2,shankAndHoleIntact:2,headAndProngFidelity:1,defects:['Halo diamonds remain'],inputHash:digest(image)})));
+    state.files.set(`semimount-proof-${id}-2.png`,image);
+    state.files.set(`gate1-verify-${id}-3.json`,Buffer.from(JSON.stringify({diamondsRemoved:2,metalColorMatch:2,shankAndHoleIntact:1,headAndProngFidelity:1,defects:['Shoulder became a rope']})));
+    state.job.gates.semimount!.defects=['Shoulder became a rope'];
+  }
   state.inspect.mockReset().mockResolvedValueOnce([{stones:[2],emptySeats:[1]}]).mockResolvedValueOnce([{stones:outcome==='macro rejection'?[2]:[],emptySeats:[1]}]);
   state.critic.mockResolvedValue({pass:outcome!=='global rejection',totalScore:outcome==='global rejection'?4:10,defects:outcome==='global rejection'?['Residual diamonds']:[]});
   const r=await retry(new Request('http://localhost/retry',{method:'POST',body:'{"stage":"residuals"}'}),{params:Promise.resolve({id})});
   expect(r.status,await r.text()).toBe(outcome==='pass'?202:200);
   expect(state.job.status).toBe(outcome==='pass'?'queued':'failed');
+  expect(state.job.residualRepair?.sourceAttempt).toBe(outcome==='pass'?2:3);
   expect(state.job.gates?.semimount?.status).toBe(outcome==='pass'?'passed':'failed');
   const proof=state.files.get(state.job.residualRepair!.proofUrl!.split('/').pop()!)!;
   const frame=await readFrame(proof);
@@ -133,5 +155,5 @@ it('resumes only the ungenerated third image after the former native editor exha
   const r=await retry(new Request('http://localhost/retry',{method:'POST',body:'{"stage":"semimount"}'}),{params:Promise.resolve({id})});
   expect(r.status).toBe(202);
   expect(await (await post('claim',{semimountRecoveryVersion:1})).json()).toMatchObject({job:null});
-  expect(await (await post('claim',{semimountRecoveryVersion:2})).json()).toMatchObject({job:{id,resumeSemimountAttempt:3,gates:{semimount:{score:4,inputHash:'second'}}}});
+  expect(await (await post('claim',{semimountRecoveryVersion:3})).json()).toMatchObject({job:{id,resumeSemimountAttempt:3,gates:{semimount:{score:4,inputHash:'second'}}}});
 });

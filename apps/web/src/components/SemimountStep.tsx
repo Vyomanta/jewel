@@ -164,12 +164,12 @@ export default function SemimountStep({
           <button
             className="primary"
             disabled={!!busy || running}
-            onClick={() => onQueueOpenSourceSemimount(hint, fluxPrompt)}
+            onClick={() => hasSemimount ? onQueue3D(true) : onQueueOpenSourceSemimount(hint, fluxPrompt)}
           >
             {running ? <span className="spinner" /> : null}
             {running
-              ? 'Running FLUX.2 Semi-Mount → TRELLIS.2 on Colab L4…'
-              : 'Auto Semi-Mount + Build 3D Hollow Metal on Colab L4 (Free FLUX.2) →'}
+              ? 'Processing on Colab…'
+              : hasSemimount ? 'Build 3D from this metal image' : 'Auto Semi-Mount + Build 3D Hollow Metal on Colab L4 (Free FLUX.2) →'}
           </button>
 
           <button
@@ -193,9 +193,9 @@ export default function SemimountStep({
             <button
               className="secondary"
               disabled={!!busy || running}
-              onClick={() => onQueue3D(true)}
+              onClick={() => onQueueOpenSourceSemimount(hint, fluxPrompt)}
             >
-              Build 3D From Shown Semi-Mount →
+              Generate again from the original photo
             </button>
           )}
 
@@ -226,11 +226,11 @@ export default function SemimountStep({
                 Job {job.id.slice(0, 8)} · {job.generateOpenSourceSemimount ? 'FLUX semi-mount' : job.useSemimount ? 'Hollow semi-mount input' : 'Masked photo input'}
               </small>
               {job.residualRepair && <div>
-                {job.residualRepair.status==='failed' && <p>Use a reference photo of the empty setting, or upload a jeweler-reviewed metal-only image to continue.</p>}
+                {job.residualRepair.status==='failed' && <p>{job.residualRepair.proofUrl ? '' : job.residualRepair.message+' '}Upload a photo of this empty setting or a jeweler-reviewed metal image to continue.</p>}
                 {job.residualRepair.status==='inconclusive' && <p>{job.residualRepair.message}</p>}
                 {job.residualRepair.proofUrl && <a href={job.residualRepair.proofUrl} target="_blank" rel="noreferrer">Inspect repaired image</a>}
               </div>}
-              {canInspectResiduals(job) && <button type="button" className="secondary" disabled={!!busy} onClick={()=>onResumeVerification('residuals')}>Inspect and repair remaining stones</button>}
+              {canInspectResiduals(job) && <button type="button" className="secondary" disabled={!!busy} onClick={()=>onResumeVerification('residuals')}>Check saved images for a repairable setting</button>}
               {recoverableSemimountAttempt(job) && (
                 <button type="button" className="secondary" disabled={!!busy} onClick={()=>onResumeVerification('semimount')}>Retry semi-mount verification</button>
               )}

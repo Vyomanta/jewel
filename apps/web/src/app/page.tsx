@@ -75,6 +75,7 @@ type StudioStep = 'study' | 'semimount' | 'studio3d' | 'vendor';
 
 export default function Page() {
   const fileInput = useRef<HTMLInputElement>(null);
+  const inputVersion = useRef(0);
   const resultInput = useRef<HTMLInputElement>(null);
 
   const [file, setFile] = useState<File | null>(null);
@@ -121,25 +122,31 @@ export default function Page() {
     api<typeof config>('/api/config')
       .then(setConfig)
       .catch(() => setError('The local server is unavailable.'));
-    const saved = new URLSearchParams(window.location.search).get('session');
+    let active = true;
+    const version = inputVersion.current;
+    const current = () => active && version === inputVersion.current;
+    const query = new URLSearchParams(window.location.search);
+    const saved = query.get('session');
     if (saved) {
       api<LabSession & { latestJob?: Job }>(`/api/sessions/${saved}`)
         .then(s => {
+          if (!current()) return;
           setSession(s);
           if (s.ringSizeUs) setRingSizeUs(s.ringSizeUs);
           if (s.targetMetal) setTargetMetal(s.targetMetal);
           setStones(s.analysis?.stones ?? []);
           setSelected((s.analysis?.stones ?? []).map(x => x.id));
           if (s.analysisError && !s.analysis) setError(s.analysisError);
-          const requested = new URLSearchParams(window.location.search).get('job');
+          const requested = query.get('job');
           if (requested) {
             api<Job>(`/api/jobs/${requested}`)
               .then(j => {
+                if (!current()) return;
                 if (j.sessionId !== s.id) throw new Error('This job belongs to a different ring session.');
                 setJob(j);
                 setStep(j.status === 'completed' ? 'studio3d' : 'semimount');
               })
-              .catch(e => setError(e.message));
+              .catch(e => {if (current()) setError(e.message);});
           } else if (s.latestJob) {
             setJob(s.latestJob);
             setStep(s.latestJob.status === 'completed' ? 'studio3d' : 'semimount');
@@ -147,8 +154,9 @@ export default function Page() {
             setStep('semimount');
           }
         })
-        .catch(e => setError(e.message));
+        .catch(e => {if (current()) setError(e.message);});
     }
+    return () => {active = false;};
   }, []);
 
   useEffect(() => {
@@ -166,16 +174,22 @@ export default function Page() {
     const recentFailure=job.status==='failed'&&job.gates?.semimount?.attempt===3&&
       (!job.residualRepair||job.residualRepair.status==='checking')&&Date.now()-Date.parse(job.finishedAt??'')<310_000;
     if (!['queued', 'processing'].includes(job.status) && !recentFailure) return;
+    let active = true, pending = false;
+    const version = inputVersion.current;
     const timer = setInterval(() => {
+      if (pending) return;
       if(recentFailure&&Date.now()-Date.parse(job.finishedAt??'')>=310_000){clearInterval(timer);return;}
+      pending = true;
       api<Job>(`/api/jobs/${job.id}`)
         .then(next => {
+          if (!active || version !== inputVersion.current) return;
           setJob(next);
           if (next.status === 'completed') setStep('studio3d');
         })
-        .catch(e => setError(e.message));
+        .catch(e => {if (active && version === inputVersion.current) setError(e.message);})
+        .finally(() => {pending = false;});
     }, 2000);
-    return () => clearInterval(timer);
+    return () => {active = false; clearInterval(timer);};
   }, [job?.id, job?.status, job?.residualRepair?.status, job?.finishedAt]);
 
   const running = !!job && ['queued', 'processing'].includes(job.status);
@@ -184,6 +198,9 @@ export default function Page() {
 
   function choose(next: File | undefined) {
     if (!next || busy || running) return;
+    inputVersion.current++;
+    setStones([]);
+    setSelected([]);
     window.history.replaceState(null, '', '/');
     setFile(next);
     setSession(null);
@@ -253,6 +270,15 @@ export default function Page() {
     }
   }
 
+  function selectMetalImage(updated: LabSession) {
+    inputVersion.current++;
+    setJob(null);
+    setSession(updated);
+    setStep('semimount');
+    window.history.replaceState(null, '', `/?session=${updated.id}`);
+    setNotice('Inspect the empty setting, then select “Build 3D from this metal image”.');
+  }
+
   async function generateSemimount(hint: string) {
     if (!session) return;
     setError('');
@@ -264,8 +290,7 @@ export default function Page() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ hint }),
       });
-      setSession(updated);
-      setNotice('Diamond-less semi-mount generated. Inspect the empty prong seats, then click Approve & Build 3D Hollow Metal.');
+      selectMetalImage(updated);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -285,8 +310,7 @@ export default function Page() {
         method: 'POST',
         body: form,
       });
-      setSession(updated);
-      setNotice('Diamond-less semi-mount uploaded. Click Approve & Build 3D Hollow Metal to run TRELLIS.2 on your connected Colab L4.');
+      selectMetalImage(updated);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -354,6 +378,7 @@ export default function Page() {
           mode: 'single',
           reviewed: true,
           useSemimount,
+          ...(useSemimount ? {semimountRevision:session.semimountRevision} : {}),
           maskInset: inset,
           stones: stones.filter(s => selected.includes(s.id)),
         }),
@@ -496,7 +521,7 @@ export default function Page() {
           ))}
         </div>
 
-        <PipelineVerification session={session} jobId={job?.id}/>
+        <PipelineVerification key={`${session?.id}-${session?.analysisRevision}-${session?.semimountRevision}-${job?.id}`} session={session} jobId={job?.id}/>
         <div className="workspace">
           <aside className="sidebar">
             <section className="panel upload-panel">
@@ -819,7 +844,7 @@ export default function Page() {
                       busy={busy}
                       running={running}
                       relayConnected={relayConnected}
-                      relayMessage={relayCanRun ? 'Single Colab L4 MCP session active — jobs run automatically.' : relay.message}
+                      relayMessage={relayConnected && !relayCanRun ? 'The connected worker is assigned to another study.' : relay.message}
                       onGenerateFluxPrompt={generateFluxPrompt}
                       onGenerateSemimount={generateSemimount}
                       onUploadSemimount={uploadSemimount}

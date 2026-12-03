@@ -160,7 +160,7 @@ export type Job = {
   semimountRecoveryCount?: number;
   residualRepair?: {
     status:'checking'|'passed'|'failed'|'inconclusive'; run:string; sourceHash:string;
-    startedAt:string; message:string; proofUrl?:string; reportUrl?:string; editedRegions?:number;
+    startedAt:string; message:string; proofUrl?:string; reportUrl?:string; editedRegions?:number; sourceAttempt?:number;
   };
   semimountGeneration?: {attempt: number; prompt: string};
   resumeSemimountAttempt?: number;
@@ -171,6 +171,7 @@ export type Job = {
   enableMeshGate?: boolean;
   autoDispatch?: boolean;
   useSemimount?: boolean;
+  semimountInputHash?: string;
   generateOpenSourceSemimount?: boolean;
   semimountOnly?: boolean;
   semimountPrompt?: string;
@@ -187,6 +188,7 @@ export type LabSession = {
   ringSizeUs?: number | null; targetDimensionMm?: number | null; targetMetal?: string | null;
   analysis?: Analysis; analysisRevision?: string; analysisModel?: string;
   semimountUrl?: string; semimountModel?: string; semimountRevision?: string; semimountHint?: string;
+  semimountSelectedAt?: string;
   fluxSemimountPrompt?: string; fluxSemimountPromptModel?: string;
   diagrams?: { name: string; url: string; detail: string }[];
   views?: { name: string; url: string }[]; proxyRevision?: string; proxyParams?: ProxyParams;

@@ -107,7 +107,7 @@ export async function auditColabSemimount(job: Job, session: LabSession, payload
   const latest = await currentJob();
   if (latest.gates?.semimount?.status === 'passed' || latest.gates?.semimount?.status === 'failed')
     return {ok:true, verdict:JSON.parse((await readSessionFile(session.id, verdictFile)).toString()) as SemimountVerificationResult};
-  await writeSessionFile(session.id, verdictFile, JSON.stringify({...verdict, verifiedAt:new Date().toISOString()}), 'application/json');
+  await writeSessionFile(session.id, verdictFile, JSON.stringify({...verdict, inputHash:digest, verifiedAt:new Date().toISOString()}), 'application/json');
   if (verdict.pass) await writeSessionFile(session.id, `accepted-semimount-${job.id}.png`, image, 'image/png');
   latest.gates = {...latest.gates, semimount:{...gate, status:verdict.pass?'passed':'failed', score:verdict.totalScore,
     checkedAt:new Date().toISOString(), defects:verdict.defects, actionTaken:verdict.refinedFluxPrompt ?? 'No correction proposed'}};
