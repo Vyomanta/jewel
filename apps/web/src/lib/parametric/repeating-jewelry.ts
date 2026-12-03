@@ -1,8 +1,21 @@
 import * as THREE from 'three';
 import type { Analysis } from '../lab-schema';
-import { buildAdaptiveHeadGroup, type CustomizableCut } from '../reconstruction/adaptive-head';
+import { buildAdaptiveHeadGroup, cutAspectRatio, type CustomizableCut } from '../reconstruction/adaptive-head';
 import { buildContouredHaloGroup } from './ring-builder';
 import { createStudioDiamondEnvTexture } from '../shaders/diamond-tracer';
+
+export type RepeatingStonePlacementMm = {
+  id: string;
+  role: 'center' | 'halo';
+  cut: CustomizableCut | 'round';
+  position: [number, number, number];
+  normal: [number, number, number];
+  width: number;
+  length: number;
+  depth: number;
+  color: string;
+  rotationQuaternion?: [number, number, number, number];
+};
 
 export type RepeatingJewelryLayout = 'collar_halo' | 'tennis_line' | 'bangle_halo';
 
@@ -154,6 +167,7 @@ export function buildRepeatingJewelry3D(
   root: THREE.Group;
   metalGroup: THREE.Group;
   gemGroup: THREE.Group;
+  placedStonesMm: RepeatingStonePlacementMm[];
   totalStoneCount: number;
   dispose: () => void;
 } {
@@ -182,6 +196,7 @@ export function buildRepeatingJewelry3D(
   const baseCenterW = Math.min(dna.focalStoneWidthMm, dna.hasHalo ? maxUnitOuter * 0.56 : maxUnitOuter * 0.82);
 
   let totalStoneCount = 0;
+  const placedStonesMm: RepeatingStonePlacementMm[] = [];
   const unitPositions: THREE.Vector3[] = [];
   const upVec = new THREE.Vector3(0, 1, 0);
   const frontNormal = new THREE.Vector3(0, 0, 1);
@@ -203,14 +218,24 @@ export function buildRepeatingJewelry3D(
     const pos = new THREE.Vector3(px, py, pz);
     unitPositions.push(pos);
 
-    // Leave a tiny gap right at the top-center (+PI/2) for the box clasp on necklaces
-    const isClaspSlot = dna.category === 'necklace' && Math.abs(angle - Math.PI / 2) < (Math.PI / n) * 0.9;
+    // Add box clasp + safety latch at top-center (+PI/2) on both necklaces and bracelets
+    const isClaspSlot =
+      (dna.category === 'necklace' || dna.category === 'bracelet') &&
+      Math.abs(angle - Math.PI / 2) < (Math.PI / n) * 0.9;
     if (isClaspSlot) {
-      const claspGeo = new THREE.BoxGeometry(slotPitch * 0.62, baseCenterW * 0.55, baseCenterW * 0.38);
+      const claspW = Math.max(4.5, slotPitch * 0.72);
+      const claspH = Math.max(2.6, baseCenterW * 0.62);
+      const claspD = Math.max(2.2, baseCenterW * 0.45);
+      const claspGeo = new THREE.BoxGeometry(claspW, claspH, claspD);
       const claspMesh = new THREE.Mesh(claspGeo, metalMat);
       claspMesh.position.copy(pos);
       claspMesh.name = 'Box_Clasp';
       metalGroup.add(claspMesh);
+
+      const latch = new THREE.Mesh(new THREE.TorusGeometry(claspH * 0.36, 0.35, 8, 14), metalMat);
+      latch.position.set(pos.x, pos.y + claspH * 0.45, pos.z);
+      latch.name = 'Box_Clasp_Safety_Latch';
+      metalGroup.add(latch);
       continue;
     }
 
@@ -259,16 +284,26 @@ export function buildRepeatingJewelry3D(
 
     // Split metal vs gemstone children into separate top-level groups for clean CAD export
     unitGroup.updateMatrixWorld(true);
-    const unitWorld = unitGroup.matrixWorld.clone();
+    let unitHaloIdx = 0;
     unitGroup.traverse(obj => {
-      if (!(obj instanceof THREE.Mesh)) return;
+      if (!(obj instanceof THREE.Mesh) && !(obj instanceof THREE.InstancedMesh)) return;
+      if (obj instanceof THREE.InstancedMesh) {
+        const m4 = new THREE.Matrix4();
+        for (let idx = 0; idx < obj.count; idx++) {
+          obj.getMatrixAt(idx, m4);
+          const geo = obj.geometry.clone();
+          geo.applyMatrix4(new THREE.Matrix4().multiplyMatrices(obj.matrixWorld, m4));
+          const m = new THREE.Mesh(geo, metalMat);
+          m.name = `${unitGroup.name}_HaloBead_${idx + 1}`;
+          metalGroup.add(m);
+        }
+        return;
+      }
       const isGem =
         obj.material instanceof THREE.ShaderMaterial ||
         /diamond|gem|stone|halo_stone/i.test(obj.name) ||
         Boolean(obj.userData?.exportMaterial);
       const clonedGeo = obj.geometry.clone();
-      const relMat = new THREE.Matrix4().multiplyMatrices(unitWorld, obj.matrix);
-      // Apply full local-to-root transform
       obj.updateMatrixWorld(true);
       clonedGeo.applyMatrix4(obj.matrixWorld);
       const mesh = new THREE.Mesh(clonedGeo, obj.material);
@@ -276,9 +311,35 @@ export function buildRepeatingJewelry3D(
       if (obj.userData?.exportMaterial) {
         mesh.userData = { ...obj.userData };
       }
-      if (isGem) gemGroup.add(mesh);
-      else metalGroup.add(mesh);
-      void relMat;
+      if (isGem) {
+        gemGroup.add(mesh);
+        const wPos = new THREE.Vector3();
+        const wQuat = new THREE.Quaternion();
+        const wScale = new THREE.Vector3();
+        obj.matrixWorld.decompose(wPos, wQuat, wScale);
+        const isHalo = obj.userData?.stoneRole === 'halo';
+        const id = isHalo
+          ? `M${String(i + 1).padStart(2, '0')}_H${String(++unitHaloIdx).padStart(2, '0')}`
+          : `M${String(i + 1).padStart(2, '0')}_C`;
+        const wMm = isHalo ? Math.max(0.9, unitW * 0.21) : unitW;
+        const lMm = isHalo ? wMm : unitW * cutAspectRatio(dna.centerCut);
+        const dMm = wMm * 0.62;
+        const nVec = new THREE.Vector3(0, 1, 0).applyQuaternion(wQuat).normalize();
+        placedStonesMm.push({
+          id,
+          role: isHalo ? 'halo' : 'center',
+          cut: isHalo ? 'round' : dna.centerCut,
+          position: [wPos.x, wPos.y, wPos.z],
+          normal: [nVec.x, nVec.y, nVec.z],
+          width: wMm,
+          length: lMm,
+          depth: dMm,
+          color: isHalo ? dna.haloColorHex : dna.centerColorHex,
+          rotationQuaternion: [wQuat.x, wQuat.y, wQuat.z, wQuat.w],
+        });
+      } else {
+        metalGroup.add(mesh);
+      }
     });
     // Dispose temporary geometries from unitGroup
     unitGroup.traverse(obj => {
@@ -315,5 +376,5 @@ export function buildRepeatingJewelry3D(
     if (ownsEnv) diamondEnv.dispose();
   };
 
-  return { root, metalGroup, gemGroup, totalStoneCount, dispose };
+  return { root, metalGroup, gemGroup, placedStonesMm, totalStoneCount, dispose };
 }

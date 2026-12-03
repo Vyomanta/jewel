@@ -13,6 +13,7 @@ import {
 import type { PlacedStone3D } from './stone-placement';
 import type { PipelineGates } from '../pipeline';
 import { placeStonesOnJewelryMesh } from './stone-placement';
+import { buildIsoStepAp214 } from '../parametric/nurbs-cad-exporter';
 
 type Rhino3dmModule = Awaited<ReturnType<typeof rhino3dm>>;
 
@@ -442,6 +443,9 @@ export async function exportVendorCadPackage(input: VendorCadExportInput): Promi
 
   const master3dmBytes = new Uint8Array(doc.toByteArray());
   freeWasm(doc);
+  const masterStepBytes = buildIsoStepAp214(`${itemCategory}_vendor_cad`, [
+    { name: `${itemCategory}_Metal_Body_mm`, geometry: metalGeoMm },
+  ], { maxTrianglesPerSolid: 8000 });
   metalGeoMm.dispose();
 
   // 4. Automated Round-Trip Verification of ring_master.3dm
@@ -494,6 +498,7 @@ export async function exportVendorCadPackage(input: VendorCadExportInput): Promi
     },
     files: {
       master3dm: 'ring_master.3dm',
+      masterStep: 'ring_master.step',
       referenceStl: 'ring_reference.stl',
       previewGlb: input.originalGlbBytes ? 'ring_preview.glb' : null,
       specJson: 'vendor_spec.json',
@@ -507,6 +512,7 @@ export async function exportVendorCadPackage(input: VendorCadExportInput): Promi
 
   const zipPayload: Record<string, Uint8Array> = {
     'ring_master.3dm': master3dmBytes,
+    'ring_master.step': masterStepBytes,
     'ring_reference.stl': stlBytes,
     'vendor_spec.json': strToU8(JSON.stringify(report, null, 2)),
   };

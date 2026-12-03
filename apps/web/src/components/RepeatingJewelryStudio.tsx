@@ -14,6 +14,8 @@ import {
   type RepeatingJewelryDNA,
 } from '@/lib/parametric/repeating-jewelry';
 import { createStudioDiamondEnvTexture } from '@/lib/shaders/diamond-tracer';
+import { auditAndEnforceManufacturingQA } from '@/lib/parametric/jewelry-expert';
+import ManufacturingQaCard, { type ParametricCadExportLinks } from './ManufacturingQaCard';
 
 const GEM_SWATCHES = [
   { name: 'Royal Blue Sapphire', hex: '#1248a8' },
@@ -31,12 +33,26 @@ const METAL_PRESETS = [
   { name: '18K Rose Gold', hex: '#e0a387' },
 ] as const;
 
-export default function RepeatingJewelryStudio({ session }: { session: LabSession }) {
+export default function RepeatingJewelryStudio({
+  session,
+  onCadExported,
+}: {
+  session: LabSession;
+  onCadExported?: (links: ParametricCadExportLinks) => void;
+}) {
   const initialDna = useMemo(() => extractRepeatingJewelryDNA(session.analysis), [session.analysis]);
   const [dna, setDna] = useState<RepeatingJewelryDNA>(initialDna);
   const [backdrop, setBackdrop] = useState<'black' | 'white'>('black');
   const [stoneCount, setStoneCount] = useState(0);
   const [error, setError] = useState('');
+  const [exportingCad, setExportingCad] = useState(false);
+  const [exportError, setExportError] = useState('');
+  const [exportResult, setExportResult] = useState<ParametricCadExportLinks | null>(null);
+
+  const qaEval = useMemo(
+    () => auditAndEnforceManufacturingQA({ kind: 'repeating', dna }, { autoFix: true }),
+    [dna],
+  );
 
   const mountRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<{
@@ -294,8 +310,49 @@ export default function RepeatingJewelryStudio({ session }: { session: LabSessio
         </label>
       </div>
 
-      <div className="button-row">
-        <button className="primary" onClick={downloadGlb}>Download Modular 3D GLB</button>
+      <ManufacturingQaCard
+        qa={qaEval.report}
+        exporting={exportingCad}
+        exportError={exportError}
+        exportResult={exportResult}
+        canExportServer={Boolean(session?.id)}
+        onExportCad={async () => {
+          setExportingCad(true);
+          setExportError('');
+          try {
+            const response = await fetch(`/api/sessions/${session.id}/parametric-cad`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                kind: 'repeating',
+                dna,
+                enforceSafeTolerances: true,
+                targetMetal: dna.metalName,
+              }),
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error ?? 'Failed to export shopkeeper CAD.');
+            const links: ParametricCadExportLinks = {
+              zipUrl: data.zipUrl,
+              master3dmUrl: data.master3dmUrl,
+              masterStepUrl: data.masterStepUrl,
+              stlUrl: data.stlUrl,
+              brepCount: data.cadReport?.roundTrip3dm?.brepCount ?? 0,
+              stoneCount: data.cadReport?.stoneCount ?? stoneCount,
+              autoAdjustments: data.qaReport?.autoAdjustments ?? [],
+            };
+            setExportResult(links);
+            onCadExported?.(links);
+          } catch (err) {
+            setExportError((err as Error).message);
+          } finally {
+            setExportingCad(false);
+          }
+        }}
+      />
+
+      <div className="button-row" style={{ marginTop: '0.65rem' }}>
+        <button className="secondary" onClick={downloadGlb}>Download Modular 3D GLB</button>
         <button className="secondary" onClick={downloadStl}>Download Millimeter Metal STL</button>
       </div>
     </div>

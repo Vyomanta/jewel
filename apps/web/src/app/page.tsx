@@ -12,6 +12,7 @@ import { maskIssue } from '@/lib/mask-quality';
 import { relayMatchesJob, type RelayScope } from '@/lib/relay-queue';
 import { DEFAULT_CATEGORY_DIMENSIONS_MM, DEFAULT_RING_SIZE_US, RING_SIZES, ringSizeToMm } from '@/lib/reconstruction/ring-calibration';
 import { shouldUseRepeatingUnitBuilder } from '@/lib/parametric/repeating-jewelry';
+import { routeJewelryReconstruction } from '@/lib/parametric/jewelry-expert';
 
 const MetalViewer = dynamic(() => import('@/components/ModelReview'), {
   ssr: false,
@@ -19,11 +20,15 @@ const MetalViewer = dynamic(() => import('@/components/ModelReview'), {
 });
 const ParametricRingStudio = dynamic(() => import('@/components/ParametricRingStudio'), {
   ssr: false,
-  loading: () => <div className="loading-panel">Preparing Parametric Modular 3D Studio…</div>,
+  loading: () => <div className="loading-panel">Preparing Parametric NURBS 3D Ring Studio…</div>,
+});
+const ParametricEarringStudio = dynamic(() => import('@/components/ParametricEarringStudio'), {
+  ssr: false,
+  loading: () => <div className="loading-panel">Preparing Parametric NURBS 3D Earring Studio…</div>,
 });
 const RepeatingJewelryStudio = dynamic(() => import('@/components/RepeatingJewelryStudio'), {
   ssr: false,
-  loading: () => <div className="loading-panel">Preparing 1-Motif Modular Necklace / Bracelet 3D Engine…</div>,
+  loading: () => <div className="loading-panel">Preparing 1-Motif Modular Bracelet / Necklace 3D Engine…</div>,
 });
 const SemimountShowcase = dynamic(() => import('@/components/SemimountShowcase'), {
   ssr: false,
@@ -238,7 +243,12 @@ export default function Page() {
       setStones(detectedStones);
       setSelected(detectedStones.map(s => s.id));
 
-      if (autoBuildOnUpload) {
+      const routing = routeJewelryReconstruction(analyzed.analysis);
+      if (routing.recommendedEngine === 'parametric_cad' && routing.parametricStudio) {
+        setStudioMode('parametric');
+        setStep('studio3d');
+        setNotice(`Instant Parametric NURBS CAD ready — ${routing.reason}`);
+      } else if (autoBuildOnUpload) {
         setBusy('Queuing Gate 1 FLUX.2 semi-mount + Gate 2 TRELLIS.2 3D on Colab L4…');
         const queued = await api<Job>(`/api/sessions/${analyzed.id}/jobs`, {
           method: 'POST',
@@ -256,8 +266,8 @@ export default function Page() {
         window.history.replaceState(null, '', `/?session=${analyzed.id}&job=${queued.id}`);
         setNotice(
           relayConnected
-            ? 'Colab L4 is ON — automatically building your hollow semi-mount & 3D ring now!'
-            : 'Job queued! Click "Open Colab Worker ↗" above and press ▶ (ON) to start building immediately.',
+            ? 'Sculpted/bespoke design detected — Colab L4 is ON and building your hollow semi-mount & 3D model now!'
+            : 'Sculpted/bespoke design queued! Click "Open Colab Worker ↗" above and press ▶ (ON) to build.',
         );
       }
     } catch (e) {
@@ -458,14 +468,17 @@ export default function Page() {
   }
 
   const analysis = session?.analysis;
+  const routing = routeJewelryReconstruction(analysis);
   const maskProblems = stones.filter(s => selected.includes(s.id)).map(maskIssue).filter(Boolean);
   const has3D = job?.status === 'completed' && Boolean(job.modelUrl);
+  const hasParametricStudio = Boolean(routing.parametricStudio);
+  const hasVendorCadReady = has3D || Boolean(session?.parametricCad);
 
   const stepsMeta: Array<{ id: StudioStep; num: string; title: string; sub: string; done: boolean; disabled: boolean }> = [
-    { id: 'study', num: '1', title: 'Upload & Detect', sub: 'Stones & symmetry', done: Boolean(analysis), disabled: false },
-    { id: 'semimount', num: '2', title: 'Semi-Mount', sub: 'Hollow metal target', done: Boolean(session?.semimountUrl), disabled: !analysis },
-    { id: 'studio3d', num: '3', title: '3D Customize', sub: 'Parametric & neural', done: has3D, disabled: !analysis },
-    { id: 'vendor', num: '4', title: 'Vendor CAD', sub: '.3dm / .step handoff', done: Boolean(job?.cadPackageUrl), disabled: !has3D },
+    { id: 'study', num: '1', title: 'Upload & Detect', sub: 'Stones & routing', done: Boolean(analysis), disabled: false },
+    { id: 'semimount', num: '2', title: 'Semi-Mount', sub: 'Neural GPU path', done: Boolean(session?.semimountUrl), disabled: !analysis },
+    { id: 'studio3d', num: '3', title: '3D Customize', sub: 'NURBS CAD & neural', done: has3D || hasParametricStudio, disabled: !analysis },
+    { id: 'vendor', num: '4', title: 'Vendor CAD', sub: '.3dm / .step handoff', done: Boolean(job?.cadPackageUrl || session?.parametricCad), disabled: !hasVendorCadReady },
   ];
 
   return (
@@ -763,18 +776,22 @@ export default function Page() {
                     </div>
 
                     <div className="button-row study-actions">
-                      <button
-                        className="primary"
-                        onClick={() => {
-                          setStudioMode('parametric');
-                          setStep('studio3d');
-                        }}
-                      >
-                        {shouldUseRepeatingUnitBuilder(analysis)
-                          ? `Open 1-Motif Modular 3D ${analysis.category.charAt(0).toUpperCase() + analysis.category.slice(1)} →`
-                          : 'Open Parametric 3D Customizer (Full Live Morph) →'}
-                      </button>
-                      <button className="secondary" onClick={() => setStep('semimount')}>
+                      {hasParametricStudio && (
+                        <button
+                          className="primary"
+                          onClick={() => {
+                            setStudioMode('parametric');
+                            setStep('studio3d');
+                          }}
+                        >
+                          {routing.parametricStudio === 'earring'
+                            ? 'Open Parametric NURBS 3D Earring Studio →'
+                            : routing.parametricStudio === 'repeating'
+                              ? `Open Parametric Modular 3D ${analysis.category.charAt(0).toUpperCase() + analysis.category.slice(1)} →`
+                              : 'Open Parametric NURBS 3D Ring Studio →'}
+                        </button>
+                      )}
+                      <button className={hasParametricStudio ? 'secondary' : 'primary'} onClick={() => setStep('semimount')}>
                         Neural Semi-Mount + TRELLIS.2 (Colab L4) →
                       </button>
                       <a className="secondary" href={`/api/assets/${session.id}/analysis.json?download=1`}>
@@ -957,15 +974,29 @@ export default function Page() {
 
                 {step === 'studio3d' && (
                   <>
+                    <div className="panel" style={{ marginBottom: '0.65rem', padding: '0.65rem 0.9rem' }}>
+                      <p className="eyebrow" style={{ margin: 0 }}>
+                        EXPERT JEWELRY ROUTER · RECOMMENDED:{' '}
+                        {routing.recommendedEngine === 'parametric_cad' ? 'INSTANT PARAMETRIC NURBS CAD' : 'HYBRID NEURAL 3D (COLAB L4)'}
+                      </p>
+                      <p className="muted tiny" style={{ margin: '0.2rem 0 0' }}>
+                        {routing.reason}
+                      </p>
+                    </div>
+
                     <div className="button-row study-actions">
-                      <button
-                        className={studioMode === 'parametric' ? 'primary' : 'secondary'}
-                        onClick={() => setStudioMode('parametric')}
-                      >
-                        {shouldUseRepeatingUnitBuilder(analysis)
-                          ? `1-Motif Modular 3D ${analysis.category.charAt(0).toUpperCase() + analysis.category.slice(1)}`
-                          : 'Parametric Modular CAD (Full Morph)'}
-                      </button>
+                      {hasParametricStudio && (
+                        <button
+                          className={studioMode === 'parametric' ? 'primary' : 'secondary'}
+                          onClick={() => setStudioMode('parametric')}
+                        >
+                          {routing.parametricStudio === 'earring'
+                            ? 'Parametric NURBS Earring CAD'
+                            : routing.parametricStudio === 'repeating'
+                              ? `Parametric Modular ${analysis.category.charAt(0).toUpperCase() + analysis.category.slice(1)} CAD`
+                              : 'Parametric NURBS Ring CAD'}
+                        </button>
+                      )}
                       {has3D && job?.modelUrl && (
                         <button
                           className={studioMode === 'neural' ? 'primary' : 'secondary'}
@@ -974,13 +1005,13 @@ export default function Page() {
                           Neural TRELLIS.2 Mesh
                         </button>
                       )}
-                      {has3D && (
+                      {hasVendorCadReady && (
                         <button className="secondary" onClick={() => setStep('vendor')}>
                           Vendor CAD (.3dm / .step) →
                         </button>
                       )}
                       <button className="secondary" onClick={() => setStep('semimount')}>
-                        ← Semi-Mount
+                        {has3D ? '← Semi-Mount' : 'Build Neural 3D on Colab L4 →'}
                       </button>
                     </div>
 
@@ -995,20 +1026,49 @@ export default function Page() {
                           <span>{Number(job.report?.inferenceSeconds ?? 0).toFixed(1)} s on L4</span>
                         </div>
                       </>
-                    ) : shouldUseRepeatingUnitBuilder(analysis) ? (
-                      <RepeatingJewelryStudio session={session} />
-                    ) : analysis.category==='ring' ? (
+                    ) : routing.parametricStudio === 'earring' ? (
+                      <ParametricEarringStudio
+                        session={session}
+                        targetMetal={targetMetal}
+                        onCadExported={async () => {
+                          if (!session) return;
+                          try {
+                            setSession(await api<LabSession>(`/api/sessions/${session.id}`));
+                          } catch {}
+                        }}
+                      />
+                    ) : routing.parametricStudio === 'repeating' || shouldUseRepeatingUnitBuilder(analysis) ? (
+                      <RepeatingJewelryStudio
+                        session={session}
+                        onCadExported={async () => {
+                          if (!session) return;
+                          try {
+                            setSession(await api<LabSession>(`/api/sessions/${session.id}`));
+                          } catch {}
+                        }}
+                      />
+                    ) : analysis.category === 'ring' ? (
                       <ParametricRingStudio
                         session={session}
                         ringSizeUs={ringSizeUs}
                         targetMetal={targetMetal}
                         onRingSizeChange={setRingSizeUs}
+                        onCadExported={async () => {
+                          if (!session) return;
+                          try {
+                            setSession(await api<LabSession>(`/api/sessions/${session.id}`));
+                          } catch {}
+                        }}
                       />
-                    ) : (<p className="notice">Use the verified neural studio for this category. A procedural ring is never substituted for your jewelry.</p>)}
+                    ) : (
+                      <p className="notice">
+                        Use the verified neural studio for this category. Click “Build Neural 3D on Colab L4 →” above so a procedural template is never substituted for sculpted/other jewelry.
+                      </p>
+                    )}
                   </>
                 )}
 
-                {step === 'vendor' && has3D && (
+                {step === 'vendor' && hasVendorCadReady && (
                   <VendorHandoff
                     session={session}
                     job={job}

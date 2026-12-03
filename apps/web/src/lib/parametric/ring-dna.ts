@@ -41,6 +41,7 @@ export type ParametricRingDNA = {
   };
   sideStones: {
     enabled: boolean;
+    mode?: 'pave' | 'three_stone';
     cut: SideStoneCut;
     countPerSide: number;
     stoneMm: number;
@@ -100,13 +101,14 @@ export function extractRingDNAFromAnalysis(
   analysis?: Analysis | null,
   ringSizeUs = DEFAULT_RING_SIZE_US,
   targetMetal = '18K White Gold',
+  photoMetalHex?: string | null,
 ): ParametricRingDNA {
   const innerDiameterMm = ringSizeToMm(ringSizeUs);
   const fullText = `${analysis?.title ?? ''} ${analysis?.summary ?? ''} ${analysis?.ring?.profile ?? ''}`;
   const lower = fullText.toLowerCase();
 
-  // Metal colors (supports two-tone detection!)
-  const defaultHex = metalLabelToHex(targetMetal);
+  // Metal colors (supports two-tone detection + sampled photo metal hex!)
+  const defaultHex = photoMetalHex && /^#[0-9a-f]{6}$/i.test(photoMetalHex) ? photoMetalHex : metalLabelToHex(targetMetal);
   let shankHex = defaultHex;
   let headHex = defaultHex;
   let haloHex = defaultHex;
@@ -127,13 +129,13 @@ export function extractRingDNAFromAnalysis(
   const centerStone = stones.find(s => s.role === 'center') ?? stones[0];
   const centerCut = normalizeMainCut(centerStone?.cut);
   const measuredCenterW = centerStone?.dimensionsMm?.width ?? centerStone?.dimensionsMm?.length ?? null;
-  const centerWidthMm = measuredCenterW && measuredCenterW >= 3.5 && measuredCenterW <= 12
+  const centerWidthMm = measuredCenterW && measuredCenterW >= 3.2 && measuredCenterW <= 12.5
     ? Number(measuredCenterW.toFixed(1))
     : 6.5;
 
   const settingType = analysis?.ring?.settingType ?? 'prong';
   const settingStyle: 'prong' | 'bezel' = settingType === 'bezel' || settingType === 'half_bezel' ? 'bezel' : 'prong';
-  const prongCount: 4 | 6 = /6[\s-]*prong|six[\s-]*prong/.test(lower) ? 6 : 4;
+  const prongCount: 4 | 6 = analysis?.ring?.prongCount === 6 || /6[\s-]*prong|six[\s-]*prong/.test(lower) ? 6 : 4;
 
   // Halo detection from stones + zones + patterns
   const haloStones = stones.filter(s => s.role === 'halo');
@@ -143,20 +145,39 @@ export function extractRingDNAFromAnalysis(
     haloStones.length > 0 ||
     Boolean(haloZone) ||
     Boolean(haloPattern) ||
-    /\bhalo\b/.test(lower) && !/hidden\s*halo/.test(lower);
+    (/\bhalo\b/.test(lower) && !/hidden\s*halo/.test(lower));
   const rawHaloCount = Math.max(haloStones.length, haloZone?.estimatedCount ?? 0, haloPattern?.repeatCount ?? 0);
-  const haloCount = hasHalo ? Math.min(32, Math.max(14, rawHaloCount || 20)) : 20;
+  const haloCount = hasHalo ? Math.min(32, Math.max(12, rawHaloCount || 20)) : 20;
 
-  // Side / shoulder pavé detection
+  // Three-Stone vs. Shoulder Pavé detection
+  const shoulderFlankStones = stones.filter(s => (s.role === 'shoulder' || s.role === 'accent') && s.id !== centerStone?.id);
   const paveStones = stones.filter(s => s.role === 'pave' || s.role === 'shoulder');
   const paveZones = (analysis?.stoneZones ?? []).filter(z => z.zoneType === 'pave_row' || z.zoneType === 'channel');
   const maxZonePave = paveZones.reduce((m, z) => Math.max(m, z.estimatedCount), 0);
-  const hasSideStones = paveStones.length > 0 || paveZones.length > 0 || /pav[eé]|channel|shoulder\s*diamond/.test(lower);
-  const countPerSide = hasSideStones
-    ? Math.min(14, Math.max(4, maxZonePave || Math.ceil(paveStones.length / 2) || 8))
-    : 8;
 
-  // Shank style
+  const isThreeStone =
+    analysis?.jewelry?.subType === 'three_stone' ||
+    /\b(three[\s-]*stone|3[\s-]*stone|trilogy)\b/.test(lower) ||
+    (!hasHalo && paveZones.length === 0 && shoulderFlankStones.length === 2 && stones.length <= 4);
+
+  const hasSideStones =
+    isThreeStone || paveStones.length > 0 || paveZones.length > 0 || /pav[eé]|channel|shoulder\s*diamond/.test(lower);
+  const sideMode: 'pave' | 'three_stone' = isThreeStone ? 'three_stone' : 'pave';
+  const countPerSide = isThreeStone
+    ? 1
+    : hasSideStones
+      ? Math.min(14, Math.max(4, maxZonePave || Math.ceil(paveStones.length / 2) || 8))
+      : 8;
+  const measuredSideMm = shoulderFlankStones[0]?.dimensionsMm?.width ?? paveStones[0]?.dimensionsMm?.width ?? null;
+  const sideStoneMm = isThreeStone
+    ? measuredSideMm && measuredSideMm >= 2.4 && measuredSideMm <= 6.5
+      ? Number(measuredSideMm.toFixed(1))
+      : Number(Math.max(3.0, Math.min(5.2, centerWidthMm * 0.56)).toFixed(1))
+    : measuredSideMm && measuredSideMm >= 1.1 && measuredSideMm <= 2.4
+      ? Number(measuredSideMm.toFixed(2))
+      : 1.65;
+
+  // Shank style & measured dimensions (clamped to realistic casting range)
   const rawShank = analysis?.ring?.shankStyle;
   const shankStyle: ParametricShankStyle =
     rawShank === 'split' || /split[\s-]*shank/.test(lower)
@@ -167,7 +188,13 @@ export function extractRingDNAFromAnalysis(
           ? 'tapered'
           : 'straight';
 
+  const rawBandW = analysis?.ring?.bandWidthMm;
+  const rawBandT = analysis?.ring?.bandThicknessMm;
+  const shankWidthMm = rawBandW && rawBandW >= 1.5 && rawBandW <= 6.5 ? Number(rawBandW.toFixed(2)) : 2.2;
+  const shankThicknessMm = rawBandT && rawBandT >= 1.6 && rawBandT <= 3.5 ? Number(rawBandT.toFixed(2)) : 1.85;
+
   const centerColor = guessColorHex(`${centerStone?.label ?? ''} ${analysis?.summary ?? ''}`);
+  const sideSourceStone = isThreeStone ? shoulderFlankStones[0] : paveStones[0];
 
   return {
     provenance: 'parametric_modular_from_vision',
@@ -189,14 +216,15 @@ export function extractRingDNAFromAnalysis(
     },
     shank: {
       style: shankStyle,
-      widthMm: 2.2,
-      thicknessMm: 1.85,
+      widthMm: shankWidthMm,
+      thicknessMm: shankThicknessMm,
     },
     sideStones: {
       enabled: hasSideStones,
-      cut: normalizeSideCut(paveStones[0]?.cut),
+      mode: sideMode,
+      cut: normalizeSideCut(sideSourceStone?.cut),
       countPerSide,
-      stoneMm: 1.65,
+      stoneMm: sideStoneMm,
       color: '#f4fbff',
     },
     metal: {

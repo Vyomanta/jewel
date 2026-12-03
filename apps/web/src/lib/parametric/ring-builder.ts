@@ -12,10 +12,24 @@ import {
 } from '../shaders/diamond-tracer';
 import type { ParametricRingDNA, SideStoneCut } from './ring-dna';
 
+export type RingPlacedStoneMm = {
+  id: string;
+  role: 'center' | 'halo' | 'pave' | 'shoulder';
+  cut: CustomizableCut | SideStoneCut;
+  position: [number, number, number];
+  normal: [number, number, number];
+  width: number;
+  length: number;
+  depth: number;
+  color: string;
+  rotationQuaternion?: [number, number, number, number];
+};
+
 export type BuiltParametricRing = {
   root: THREE.Group;
   metalGroup: THREE.Group;
   gemGroup: THREE.Group;
+  placedStonesMm: RingPlacedStoneMm[];
   stoneIds: {
     center: string;
     halo: string[];
@@ -374,6 +388,19 @@ export function buildParametricRing(
 
   const haloIds: string[] = [];
   const sideIds: string[] = [];
+  const placedStonesMm: RingPlacedStoneMm[] = [
+    {
+      id: 'C_01',
+      role: 'center',
+      cut: dna.center.cut,
+      position: [0, crownY, 0],
+      normal: [0, 1, 0],
+      width: centerW,
+      length: centerL,
+      depth: centerD,
+      color: dna.center.color,
+    },
+  ];
   const haloProngBeads: Array<{ pos: THREE.Vector3; sx: number; sy: number; sz: number; quat: THREE.Quaternion }> = [];
   const sideProngBeads: Array<{ pos: THREE.Vector3; sx: number; sy: number; sz: number; quat: THREE.Quaternion }> = [];
 
@@ -455,6 +482,18 @@ export function buildParametricRing(
       stoneMesh.position.copy(pos);
       stoneMesh.quaternion.setFromRotationMatrix(rotMat);
       gemGroup.add(stoneMesh);
+      placedStonesMm.push({
+        id,
+        role: 'halo',
+        cut: dna.halo.stoneCut,
+        position: [pos.x, pos.y, pos.z],
+        normal: [0, 1, 0],
+        width: actualMeleeW,
+        length: actualMeleeL,
+        depth: actualMeleeD,
+        color: col,
+        rotationQuaternion: [stoneMesh.quaternion.x, stoneMesh.quaternion.y, stoneMesh.quaternion.z, stoneMesh.quaternion.w],
+      });
 
       if (selectedIds.has(id)) {
         const ringGeo = new THREE.RingGeometry(actualMeleeW * 0.56, actualMeleeW * 0.78, 20);
@@ -480,8 +519,73 @@ export function buildParametricRing(
     });
   }
 
-  // 4. SIDE SMALLER DIAMONDS (SHOULDER PAVÉ) + SHAPE-FITTED PRONGS
-  if (dna.sideStones.enabled && dna.sideStones.countPerSide > 0) {
+  // 4. SIDE DIAMONDS: THREE-STONE FLANKING BASKETS OR SHOULDER PAVÉ + SHAPE-FITTED PRONGS
+  if (dna.sideStones.enabled && dna.sideStones.mode === 'three_stone') {
+    const flankW = Math.max(2.6, Math.min(centerW * 0.72, dna.sideStones.stoneMm));
+    const flankCut: CustomizableCut =
+      dna.sideStones.cut === 'baguette' ? 'emerald' : (dna.sideStones.cut as CustomizableCut);
+    const flankL = flankW * cutAspectRatio(flankCut);
+    const flankD = flankW * 0.62;
+    const xDist = haloOuterHalfX + flankW * 0.56 + 0.45;
+    const tiltRad = 0.28;
+
+    for (const sideSign of [-1, 1] as const) {
+      const id = sideSign < 0 ? 'S_L01' : 'S_R01';
+      sideIds.push(id);
+      const col = dna.stoneColorOverrides[id] ?? dna.sideStones.color;
+      const sideHead = buildAdaptiveHeadGroup({
+        cut: flankCut,
+        settingStyle: dna.center.settingStyle,
+        prongCount: 4,
+        size: flankW,
+        stoneColor: col,
+        metalColor: dna.metal.headHex,
+        ...(options?.diamondEnv ? { diamondEnvTexture: options.diamondEnv } : {}),
+      });
+      const yPos = crownY - centerD * 0.16;
+      const sideQuat = new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(0, flankCut === 'pear' || flankCut === 'marquise' ? (sideSign > 0 ? -Math.PI / 2 : Math.PI / 2) : 0, -sideSign * tiltRad),
+      );
+      const sideHolder = new THREE.Group();
+      sideHolder.position.set(sideSign * xDist, yPos, 0);
+      sideHolder.quaternion.copy(sideQuat);
+      sideHolder.add(sideHead);
+      sideHolder.updateMatrixWorld(true);
+
+      sideHolder.traverse(obj => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        const isGem = obj.name.startsWith('Adaptive center gemstone');
+        const geo = obj.geometry.clone();
+        geo.applyMatrix4(obj.matrixWorld);
+        const mesh = new THREE.Mesh(geo, isGem ? obj.material : headMat);
+        if (isGem) {
+          mesh.name = `Gemstone_${id}_${dna.sideStones.cut}`;
+          mesh.userData = { ...obj.userData, stoneId: id, stoneRole: 'shoulder', cut: dna.sideStones.cut, physicalScaleKnown: true, units: 'mm' };
+          gemGroup.add(mesh);
+        } else {
+          mesh.name = `ThreeStone_Basket_${id}_${obj.name}`;
+          metalGroup.add(mesh);
+        }
+      });
+      sideHolder.traverse(obj => {
+        if (obj instanceof THREE.Mesh) obj.geometry.dispose();
+      });
+
+      const norm = new THREE.Vector3(0, 1, 0).applyQuaternion(sideQuat).normalize();
+      placedStonesMm.push({
+        id,
+        role: 'shoulder',
+        cut: dna.sideStones.cut,
+        position: [sideSign * xDist, yPos, 0],
+        normal: [norm.x, norm.y, norm.z],
+        width: flankW,
+        length: flankL,
+        depth: flankD,
+        color: col,
+        rotationQuaternion: [sideQuat.x, sideQuat.y, sideQuat.z, sideQuat.w],
+      });
+    }
+  } else if (dna.sideStones.enabled && dna.sideStones.countPerSide > 0) {
     const startAngle = Math.min(0.68, Math.max(0.28, (haloOuterHalfX + 0.55) / outerR));
     const stoneW = Math.min(dna.sideStones.stoneMm, dna.shank.widthMm * 0.84);
     const sideAspect =
@@ -540,6 +644,18 @@ export function buildParametricRing(
           stoneMesh.position.copy(pos);
           stoneMesh.quaternion.setFromRotationMatrix(rotMat);
           gemGroup.add(stoneMesh);
+          placedStonesMm.push({
+            id,
+            role: 'pave',
+            cut: dna.sideStones.cut,
+            position: [pos.x, pos.y, pos.z],
+            normal: [normal.x, normal.y, normal.z],
+            width: armW,
+            length: armL,
+            depth: armD,
+            color: col,
+            rotationQuaternion: [stoneMesh.quaternion.x, stoneMesh.quaternion.y, stoneMesh.quaternion.z, stoneMesh.quaternion.w],
+          });
 
           if (selectedIds.has(id)) {
             const ringGeo = new THREE.RingGeometry(armW * 0.56, armW * 0.78, 20);
@@ -606,6 +722,7 @@ export function buildParametricRing(
     root,
     metalGroup,
     gemGroup,
+    placedStonesMm,
     stoneIds: {
       center: 'C_01',
       halo: haloIds,

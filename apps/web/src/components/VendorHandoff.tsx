@@ -31,31 +31,38 @@ export default function VendorHandoff({
 }: Props) {
   const [vendorSent, setVendorSent] = useState(false);
   const analysis = session.analysis;
+  const pCad = session.parametricCad;
   const innerDiameterMm = ringSizeToMm(ringSizeUs);
   const report = job?.report ?? {};
   const cadReport = job?.cadReport ?? null;
-  const watertight = Boolean(report.watertight);
+  const watertight = Boolean(report.watertight || pCad?.qaPassed);
   const estVolumeMm3 = Number((cadReport?.volumeMm3 as number | undefined) ?? 310);
   const weights = estimateMetalWeights(estVolumeMm3);
+  const hasAnyCadZip = Boolean(pCad?.zipUrl || job?.cadPackageUrl);
 
   const checks = [
     {
-      label: `Millimeter scale calibrated (US ${ringSizeUs} · ${innerDiameterMm} mm inner bore)`,
+      label:
+        analysis?.category === 'ring' || !analysis
+          ? `Millimeter scale calibrated (US ${ringSizeUs} · ${innerDiameterMm} mm inner bore)`
+          : `Millimeter scale calibrated for ${analysis.category}`,
       ok: true,
     },
     {
-      label: watertight
-        ? `Watertight manifold metal (${Number(report.faces ?? 0).toLocaleString()} faces, ${String(report.components ?? 1)} component)`
-        : 'Metal manifold repair runs automatically during CAD packaging',
-      ok: watertight,
+      label: pCad
+        ? `Native Rhino NURBS CAD solids (${pCad.brepCount} closed analytical Breps · Bench-Jeweler QA ${pCad.qaScore}/10)`
+        : watertight
+          ? `Watertight manifold metal (${Number(report.faces ?? 0).toLocaleString()} faces, ${String(report.components ?? 1)} component)`
+          : 'Metal manifold repair runs automatically during CAD packaging',
+      ok: Boolean(pCad?.qaPassed || watertight),
     },
     {
-      label: `${analysis?.stones.length ?? 0} independent CAD gemstones + paired +0.08 mm Boolean seat cutters`,
-      ok: (analysis?.stones.length ?? 0) > 0,
+      label: `${pCad?.stoneCount ?? analysis?.stones.length ?? 0} independent CAD gemstones + paired +0.08 mm Boolean seat cutters`,
+      ok: (pCad?.stoneCount ?? analysis?.stones.length ?? 0) > 0,
     },
     {
-      label: 'MatrixGold / Rhino 7-8 layer structure (Ring Rail, Metal Quad/SubD, Gemstones, Cutters)',
-      ok: Boolean(job?.cadPackageUrl),
+      label: 'MatrixGold / Rhino 7-8 layer structure + ISO 10303-21 AP214 .step file ready',
+      ok: hasAnyCadZip,
     },
   ];
 
@@ -165,28 +172,47 @@ export default function VendorHandoff({
       </div>
 
       <div className="button-row" style={{ marginTop: 20 }}>
-        <button
-          className="primary"
-          disabled={!job?.modelUrl || exportingCad}
-          onClick={onExportCad}
-        >
-          {exportingCad ? <span className="spinner" /> : null}
-          {exportingCad
-            ? 'Generating .3dm / .step / .stl CAD package…'
-            : job?.cadPackageUrl
-              ? 'Regenerate Vendor CAD Package'
-              : 'Generate Vendor CAD Package (.3dm / .step / .stl)'}
-        </button>
+        {pCad && (
+          <>
+            <a className="primary" href={`${pCad.master3dmUrl}?download=1`} style={{ textDecoration: 'none' }}>
+              Download NURBS .3dm ↓
+            </a>
+            <a className="secondary" href={`${pCad.masterStepUrl}?download=1`} style={{ textDecoration: 'none' }}>
+              Download ISO .step ↓
+            </a>
+            <a className="secondary" href={`${pCad.stlUrl}?download=1`} style={{ textDecoration: 'none' }}>
+              Download .stl ↓
+            </a>
+            <a className="secondary" href={`${pCad.zipUrl}?download=1`} style={{ textDecoration: 'none' }}>
+              Download Parametric CAD ZIP ↓
+            </a>
+          </>
+        )}
+
+        {job?.modelUrl && (
+          <button
+            className={pCad ? 'secondary' : 'primary'}
+            disabled={exportingCad}
+            onClick={onExportCad}
+          >
+            {exportingCad ? <span className="spinner" /> : null}
+            {exportingCad
+              ? 'Generating Neural .3dm / .step / .stl CAD package…'
+              : job?.cadPackageUrl
+                ? 'Regenerate Neural Vendor CAD ZIP'
+                : 'Generate Neural Vendor CAD Package (.3dm / .step / .stl)'}
+          </button>
+        )}
 
         {job?.cadPackageUrl && (
           <a className="secondary" href={job.cadPackageUrl} download>
-            Download Vendor CAD ZIP ↓
+            Download Neural CAD ZIP ↓
           </a>
         )}
 
         <button
           className="secondary push-right"
-          disabled={!job?.modelUrl || vendorSent}
+          disabled={!hasAnyCadZip || vendorSent}
           onClick={() => setVendorSent(true)}
         >
           {vendorSent ? '✓ Sent to Vendors for Availability' : 'Send Design to Vendors for Availability →'}

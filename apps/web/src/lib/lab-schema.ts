@@ -201,6 +201,19 @@ export type LabSession = {
   views?: { name: string; url: string }[]; proxyRevision?: string; proxyParams?: ProxyParams;
   proxyUrl?: string; wireframeUrl?: string; analysisStartedAt?: string; analysisStatus?: 'processing' | 'failed' | 'completed'; analysisError?: string;
   analysisRetryable?: boolean;
+  parametricCad?: {
+    kind: 'ring' | 'earring' | 'repeating';
+    updatedAt: string;
+    zipUrl: string;
+    master3dmUrl: string;
+    masterStepUrl: string;
+    stlUrl: string;
+    brepCount: number;
+    stoneCount: number;
+    qaPassed: boolean;
+    qaScore: number;
+    autoAdjustments: string[];
+  };
 };
 export const SessionId = z.string().uuid();
 

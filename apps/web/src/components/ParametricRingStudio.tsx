@@ -18,6 +18,8 @@ import {
   type SideStoneCut,
 } from '@/lib/parametric/ring-dna';
 import { buildParametricRing } from '@/lib/parametric/ring-builder';
+import { auditAndEnforceManufacturingQA } from '@/lib/parametric/jewelry-expert';
+import ManufacturingQaCard, { type ParametricCadExportLinks } from './ManufacturingQaCard';
 
 const GEM_SWATCHES = [
   { name: 'White Diamond', hex: '#f4fbff' },
@@ -34,6 +36,7 @@ type Props = {
   ringSizeUs: number;
   targetMetal: string;
   onRingSizeChange?: (size: number) => void;
+  onCadExported?: (links: ParametricCadExportLinks) => void;
 };
 
 export default function ParametricRingStudio({
@@ -41,6 +44,7 @@ export default function ParametricRingStudio({
   ringSizeUs,
   targetMetal,
   onRingSizeChange,
+  onCadExported,
 }: Props) {
   const initialDna = useMemo(
     () => extractRingDNAFromAnalysis(session?.analysis, ringSizeUs, targetMetal),
@@ -57,10 +61,19 @@ export default function ParametricRingStudio({
   const [stoneIdCatalog, setStoneIdCatalog] = useState<{ halo: string[]; side: string[] }>({ halo: [], side: [] });
   const [stats, setStats] = useState({ totalStones: 0, haloStones: 0, sideStones: 0, centerWidthMm: 6.5, centerLengthMm: 6.5 });
   const [error, setError] = useState('');
+  const [exportingCad, setExportingCad] = useState(false);
+  const [exportError, setExportError] = useState('');
+  const [exportResult, setExportResult] = useState<ParametricCadExportLinks | null>(null);
+
+  const qaEval = useMemo(
+    () => auditAndEnforceManufacturingQA({ kind: 'ring', dna }, { autoFix: true }),
+    [dna],
+  );
 
   useEffect(() => {
     setDna(initialDna);
     setSelectedStoneIds([]);
+    setExportResult(null);
   }, [initialDna]);
 
   const mountRef = useRef<HTMLDivElement>(null);
@@ -536,16 +549,40 @@ export default function ParametricRingStudio({
           {dna.sideStones.enabled && (
             <>
               <label>
-                Side Diamond Shape (Auto-Fits Prongs)
+                Side Layout
+                <select
+                  aria-label="Side stone layout"
+                  value={dna.sideStones.mode ?? 'pave'}
+                  onChange={e => {
+                    const mode = e.target.value as 'pave' | 'three_stone';
+                    setDna(p => ({
+                      ...p,
+                      sideStones: {
+                        ...p.sideStones,
+                        mode,
+                        countPerSide: mode === 'three_stone' ? 1 : Math.max(4, p.sideStones.countPerSide),
+                        stoneMm: mode === 'three_stone' ? Math.max(3.2, Number((p.center.widthMm * 0.56).toFixed(1))) : Math.min(2.1, p.sideStones.stoneMm),
+                      },
+                    }));
+                    setExportResult(null);
+                  }}
+                >
+                  <option value="pave">Shoulder Pavé Row</option>
+                  <option value="three_stone">Three-Stone Flanking Baskets</option>
+                </select>
+              </label>
+              <label>
+                Side Cut
                 <select
                   aria-label="Side diamond shape"
                   value={dna.sideStones.cut}
-                  onChange={e =>
+                  onChange={e => {
                     setDna(p => ({
                       ...p,
                       sideStones: { ...p.sideStones, cut: e.target.value as SideStoneCut },
-                    }))
-                  }
+                    }));
+                    setExportResult(null);
+                  }}
                 >
                   {SIDE_STONE_CUTS.map(c => (
                     <option key={c} value={c}>
@@ -554,36 +591,40 @@ export default function ParametricRingStudio({
                   ))}
                 </select>
               </label>
-              <label>
-                Per Side ({dna.sideStones.countPerSide})
-                <input
-                  type="range"
-                  min="2"
-                  max="14"
-                  step="1"
-                  value={dna.sideStones.countPerSide}
-                  onChange={e =>
-                    setDna(p => ({
-                      ...p,
-                      sideStones: { ...p.sideStones, countPerSide: +e.target.value },
-                    }))
-                  }
-                />
-              </label>
+              {(dna.sideStones.mode ?? 'pave') === 'pave' && (
+                <label>
+                  Per Side ({dna.sideStones.countPerSide})
+                  <input
+                    type="range"
+                    min="2"
+                    max="14"
+                    step="1"
+                    value={dna.sideStones.countPerSide}
+                    onChange={e => {
+                      setDna(p => ({
+                        ...p,
+                        sideStones: { ...p.sideStones, countPerSide: +e.target.value },
+                      }));
+                      setExportResult(null);
+                    }}
+                  />
+                </label>
+              )}
               <label>
                 Side Size ({dna.sideStones.stoneMm.toFixed(2)} mm)
                 <input
                   type="range"
-                  min="1.1"
-                  max="2.3"
-                  step="0.05"
+                  min={(dna.sideStones.mode ?? 'pave') === 'three_stone' ? '2.5' : '1.1'}
+                  max={(dna.sideStones.mode ?? 'pave') === 'three_stone' ? '6.0' : '2.3'}
+                  step={(dna.sideStones.mode ?? 'pave') === 'three_stone' ? '0.1' : '0.05'}
                   value={dna.sideStones.stoneMm}
-                  onChange={e =>
+                  onChange={e => {
                     setDna(p => ({
                       ...p,
                       sideStones: { ...p.sideStones, stoneMm: +e.target.value },
-                    }))
-                  }
+                    }));
+                    setExportResult(null);
+                  }}
                 />
               </label>
             </>
@@ -684,6 +725,48 @@ export default function ParametricRingStudio({
           </label>
         </div>
       </div>
+
+      <ManufacturingQaCard
+        qa={qaEval.report}
+        exporting={exportingCad}
+        exportError={exportError}
+        exportResult={exportResult}
+        canExportServer={Boolean(session?.id)}
+        onExportCad={async () => {
+          if (!session?.id) return;
+          setExportingCad(true);
+          setExportError('');
+          try {
+            const response = await fetch(`/api/sessions/${session.id}/parametric-cad`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                kind: 'ring',
+                dna,
+                enforceSafeTolerances: true,
+                targetMetal,
+              }),
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error ?? 'Failed to export shopkeeper CAD.');
+            const links: ParametricCadExportLinks = {
+              zipUrl: data.zipUrl,
+              master3dmUrl: data.master3dmUrl,
+              masterStepUrl: data.masterStepUrl,
+              stlUrl: data.stlUrl,
+              brepCount: data.cadReport?.roundTrip3dm?.brepCount ?? 0,
+              stoneCount: data.cadReport?.stoneCount ?? stats.totalStones,
+              autoAdjustments: data.qaReport?.autoAdjustments ?? [],
+            };
+            setExportResult(links);
+            onCadExported?.(links);
+          } catch (err) {
+            setExportError((err as Error).message);
+          } finally {
+            setExportingCad(false);
+          }
+        }}
+      />
 
       <div className="button-row" style={{ marginTop: '0.65rem' }}>
         <button
