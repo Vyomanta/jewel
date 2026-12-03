@@ -73,11 +73,22 @@ it('requeues the interrupted legacy job at image two under a new lease, preservi
   expect(r.status, await r.text()).toBe(202);expect(state.job).toMatchObject({id,status:'queued',resumeSemimountAttempt:2});
   expect(state.job.leaseId).toBeUndefined();expect(state.job.gates.semimount?.score).toBe(4);
   expect(await (await post('claim',{})).json()).toMatchObject({job:null});
-  expect(await (await post('claim',{semimountRecoveryVersion:1})).json()).toMatchObject({job:{id,resumeSemimountAttempt:2}});
+  expect(await (await post('claim',{semimountRecoveryVersion:1})).json()).toMatchObject({job:null});
+  expect(await (await post('claim',{semimountRecoveryVersion:2})).json()).toMatchObject({job:{id,resumeSemimountAttempt:2}});
 });
 it('returns pending for a duplicate request while the critic is still checking the same hash',async ()=>{
   const image=await png(), sha256=digest(image);
   state.job.gates={semimount:{stage:'semimount',attempt:2,maxAttempts:3,status:'checking',score:null,defects:[],inputHash:sha256,checkedAt:new Date().toISOString()}};
   const r=await post('verify_semimount',{sha256,imageBytes:image.length});
   expect(r.status).toBe(202);expect(await r.json()).toMatchObject({pending:true});expect(state.critic).not.toHaveBeenCalled();
+});
+it('resumes only the ungenerated third image after the former native editor exhausted its quota',async ()=>{
+  state.job.status='failed';state.job.semimountRecoveryCount=1;
+  state.job.semimountGeneration={attempt:2,prompt:'Preserve the cluster'};
+  state.job.error='Step 3 rejected all attempts: HTTP Error 400: Semi-mount image generation failed (gemini-2.5-flash-image): {"error":{"code":429}}';
+  state.job.gates={semimount:{stage:'semimount',attempt:2,maxAttempts:3,status:'failed',score:4,defects:['Residual stones'],inputHash:'second',checkedAt:'now',actionTaken:'Clear the visible stones'}};
+  const r=await retry(new Request('http://localhost/retry',{method:'POST',body:'{"stage":"semimount"}'}),{params:Promise.resolve({id})});
+  expect(r.status).toBe(202);
+  expect(await (await post('claim',{semimountRecoveryVersion:1})).json()).toMatchObject({job:null});
+  expect(await (await post('claim',{semimountRecoveryVersion:2})).json()).toMatchObject({job:{id,resumeSemimountAttempt:3,gates:{semimount:{score:4,inputHash:'second'}}}});
 });

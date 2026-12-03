@@ -51,6 +51,8 @@ from trellis2_conditioning import (  # noqa: E402
     strip_bottom_drop_shadow,
     validate_jewelry_mesh_integrity,
     render_metal_contact_sheet,
+    polygon_stone_mask,
+    apply_recessed_metal_seat,
 )
 
 # --- Environment config passed by the thin Colab launcher ---
@@ -109,7 +111,7 @@ def get_vram_gib() -> float:
 def post_api(payload: dict[str, Any], timeout: int = 120) -> dict[str, Any]:
     req = urllib.request.Request(
         API,
-        data=json.dumps({**payload, "workerProtocol": 2, "semimountRecoveryVersion": 1}).encode("utf-8"),
+        data=json.dumps({**payload, "workerProtocol": 2, "semimountRecoveryVersion": 2}).encode("utf-8"),
         headers={
             "X-Jewel-Token": BRIDGE_TOKEN,
             "Content-Type": "application/json",
@@ -275,14 +277,19 @@ class WarmModelPool:
             self.rembg_session = new_session("u2net")
         return self.rembg_session
 
-    def prepare_clean_rgba(self, original: Image.Image) -> Image.Image:
+    def prepare_clean_rgba(self, original: Image.Image, stone_mask: Image.Image | None = None) -> Image.Image:
         from rembg import remove
+        import numpy as np
 
         rgb = original.convert("RGB")
         rgb.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
         cutout = remove(rgb, session=self.get_rembg_session())
         cutout = rescue_blurry_ring_alpha(rgb, cutout)
         cutout = strip_bottom_drop_shadow(cutout)
+        if stone_mask is not None:
+            # Both images still use the source frame here, before center-padding changes coordinates.
+            mask = stone_mask.resize(rgb.size, Image.Resampling.NEAREST)
+            cutout, _ = apply_recessed_metal_seat(cutout, np.asarray(mask), feather_radius=0.7)
         return center_pad_rgba(cutout, target_size=1024, margin_ratio=0.08)
 
     def _load_flux_into_ram(self, model_id: str, save_stage) -> Any:
@@ -440,6 +447,7 @@ def run_flux_edit(
     model_id: str,
     seed: int,
     save_stage,
+    stone_mask: Image.Image | None = None,
 ) -> tuple[Image.Image, str, float]:
     import numpy as np
     import torch
@@ -455,11 +463,11 @@ def run_flux_edit(
     ], axis=0)
     corner_lum = float(np.mean(0.299 * corners[:, 0] + 0.587 * corners[:, 1] + 0.114 * corners[:, 2]))
     corner_std = float(np.std(corners))
-    if corner_lum < 55.0 and corner_std < 30.0:
+    if stone_mask is None and corner_lum < 55.0 and corner_std < 30.0:
         rgb_in = original.convert("RGB")
         rgb_in.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
     else:
-        clean_rgba = pool.prepare_clean_rgba(original)
+        clean_rgba = pool.prepare_clean_rgba(original, stone_mask)
         white_bg = Image.new("RGB", clean_rgba.size, (255, 255, 255))
         white_bg.paste(clean_rgba, mask=clean_rgba.getchannel("A"))
         rgb_in = white_bg
@@ -503,6 +511,32 @@ def run_flux_edit(
         edited = _invoke(pipe, True)
 
     return edited, flux_mode, swap_s
+
+
+def run_local_correction(pool, full_photo, job, prompt, seed, save_stage):
+    """Guide FLUX with the detected stone interiors. Only the generated image is sent for approval."""
+    stones = job.get("stones") or []
+    mask = None
+    if stones:
+        # Use the detected ellipse if an outline has drifted outside its stone box.
+        regions = []
+        for stone in stones:
+            y0, x0, y1, x1 = stone["box"]
+            mx, my = 0.12 * (x1 - x0), 0.12 * (y1 - y0)
+            points = stone.get("contour") or []
+            outside = sum(not (x0-mx <= x <= x1+mx and y0-my <= y <= y1+my) for x, y in points)
+            regions.append({**stone, "contour": [] if outside > 0.2 * len(points) else points})
+        mask = Image.fromarray(polygon_stone_mask(regions, *full_photo.size, mask_inset=job.get("maskInset", 0.08)))
+    photo = full_photo
+    crop = job.get("primaryCropBox")
+    if crop:
+        photo = crop_primary_item(photo, crop)
+        if mask is not None:
+            mask = crop_primary_item(mask, crop)
+    if mask is not None:
+        prompt = ("The subdued stone interiors mark the editing regions. Render the visible metal rims and prongs "
+                  "around empty seats in their original locations. " + prompt)
+    return run_flux_edit(pool, photo, prompt, BASE_FLUX_MODEL, seed, save_stage, stone_mask=mask)
 
 
 def bake_glb_isolated(mesh: Any, work_dir: Path, glb_path: Path, dec_target: int, tex_size: int, save_stage) -> str:
@@ -632,7 +666,9 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
             pass
 
     (work / "original.png").write_bytes(base64.b64decode(job["original"]))
-    raw_original = Image.open(work / "original.png")
+    with Image.open(work / "original.png") as uploaded:
+        full_photo = uploaded.copy()
+    raw_original = full_photo
     primary_crop_box = job.get("primaryCropBox")
     if isinstance(primary_crop_box, list) and len(primary_crop_box) == 4:
         raw_original = crop_primary_item(raw_original, primary_crop_box)
@@ -684,13 +720,11 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
                     save_stage(f"Resuming Step 3 with saved candidate {g1_idx + 1}...")
                     cand, flux_mode, swap_s = cached, "saved_candidate", 0.0
                     if g1_idx == 2:
-                        model_to_use = "saved-native-image-editor"
+                        model_to_use = "saved-third-candidate"
                 elif g1_idx == 2:
-                    save_stage("Step 3: escalating to native image editor after FLUX rejection...")
-                    native = post_api({"action": "generate_semimount", "jobId": job_id, "leaseId": lease_id, "prompt": cur_prompt}, timeout=180)
-                    cand = Image.open(io.BytesIO(base64.b64decode(native["processed"]))).convert("RGB")
-                    model_to_use = str(native.get("model", "native-image-editor"))
-                    flux_mode, swap_s = "native_image_edit", 0.0
+                    save_stage("Step 3: generating the corrected semi-mount on Colab L4...")
+                    cand, flux_mode, swap_s = run_local_correction(
+                        pool, full_photo, job, cur_prompt, int(job.get("seed", 42)) + 146, save_stage)
                 else:
                     cand, flux_mode, swap_s = run_flux_edit(pool, raw_original, cur_prompt, model_to_use, int(job.get("seed", 42)) + g1_idx * 73, save_stage)
                 flux_swap_total += swap_s
@@ -698,8 +732,10 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
                 if cached is None:
                     cand.save(cand_path)
             except Exception as generation_error:
-                gate1_history.append({"attempt":g1_idx+1,"score":0,"pass":False,"defects":[str(generation_error)[:500]]})
-                save_stage(f"Step 3 generation attempt {g1_idx+1} failed; escalating without approval...")
+                if g1_idx == 2:
+                    raise RuntimeError(f"Step 3 could not generate candidate 3 on Colab: {generation_error}") from generation_error
+                gate1_history.append({"attempt":g1_idx+1,"generationError":str(generation_error)[:500]})
+                save_stage(f"Step 3 generation attempt {g1_idx+1} failed; trying the next generator...")
                 continue
             try:
                 verdict = verify_candidate(job_id, lease_id, cand_path.read_bytes(), cur_prompt, g1_idx + 1)
@@ -791,10 +827,15 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
             raise RuntimeError("Step 4 requires better source evidence or corrected analysis: " + str(metal_verdict.get("correction", "")))
         if metal_verdict.get("retryStage") == "semimount":
             save_stage("Step 4 diagnosis: correcting upstream semi-mount against the original photo...")
-            native = post_api({"action":"generate_semimount","jobId":job_id,"leaseId":lease_id,"prompt":str(metal_verdict.get("correction", "Preserve original settings and open baskets"))[:1400]}, timeout=180)
-            revised = Image.open(io.BytesIO(base64.b64decode(native["processed"]))).convert("RGB")
+            correction = str(metal_verdict.get("correction") or "Preserve original settings and open baskets")[:1400]
+            correction_photo = full_photo
+            if job.get("isSemimount"):
+                url = f"{VERCEL_URL}/api/assets/{job['sessionId']}/reference.png"
+                with urllib.request.urlopen(url, timeout=60) as response:
+                    correction_photo = Image.open(io.BytesIO(response.read())).convert("RGB")
+            revised, _, _ = run_local_correction(pool, correction_photo, job, correction, attempt_seed + 307, save_stage)
             buf = io.BytesIO(); revised.save(buf, format="PNG")
-            check = verify_candidate(job_id, lease_id, buf.getvalue())
+            check = verify_candidate(job_id, lease_id, buf.getvalue(), correction)
             if not check["pass"]:
                 raise RuntimeError("Upstream semi-mount correction did not pass. Reconstruction stopped.")
             clean_rgba = pool.prepare_clean_rgba(revised)

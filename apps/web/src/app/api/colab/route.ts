@@ -24,7 +24,7 @@ export async function POST(request:Request){
   try{
     headers=cors(request);const token=await bridgeToken(),provided=request.headers.get('x-jewel-token')??'';
     if(provided.length!==token.length||!timingSafeEqual(Buffer.from(provided),Buffer.from(token)))return Response.json({error:'Invalid local bridge token.'},{status:401,headers});
-    const payload=z.object({workerProtocol:z.number().int().optional(),semimountRecoveryVersion:z.literal(1).optional(),generationAttempt:z.number().int().min(1).max(3).optional(),action:z.enum(['heartbeat','offline','claim','progress','verify_semimount','semimount_chunk','generate_semimount','verify_metal_3d','chunk','complete','failed']),jobId:z.string().uuid().optional(),sessionId:z.string().uuid().optional(),leaseId:z.string().uuid().optional(),stage:z.string().max(200).optional(),data:z.string().max(2_600_000).optional(),offset:z.number().int().min(0).max(30*1024*1024).optional(),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),report:z.record(z.string(),z.unknown()).optional(),processed:z.string().max(4_350_000).optional(),imageBytes:z.number().int().positive().max(12*1024*1024).optional(),render:z.string().max(3_000_000).optional(),prompt:z.string().max(1800).optional(),error:z.string().max(3000).optional()}).parse(await body(request,4_440_000));
+    const payload=z.object({workerProtocol:z.number().int().optional(),semimountRecoveryVersion:z.number().int().min(1).optional(),generationAttempt:z.number().int().min(1).max(3).optional(),action:z.enum(['heartbeat','offline','claim','progress','verify_semimount','semimount_chunk','generate_semimount','verify_metal_3d','chunk','complete','failed']),jobId:z.string().uuid().optional(),sessionId:z.string().uuid().optional(),leaseId:z.string().uuid().optional(),stage:z.string().max(200).optional(),data:z.string().max(2_600_000).optional(),offset:z.number().int().min(0).max(30*1024*1024).optional(),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),report:z.record(z.string(),z.unknown()).optional(),processed:z.string().max(4_350_000).optional(),imageBytes:z.number().int().positive().max(12*1024*1024).optional(),render:z.string().max(3_000_000).optional(),prompt:z.string().max(1800).optional(),error:z.string().max(3000).optional()}).parse(await body(request,4_440_000));
     const touchStatus=async(phase:'ready'|'processing'|'offline',message:string,force=false)=>{
       const now=Date.now();
       if(!force&&phase===lastStatusPhase&&now-lastStatusWriteMs<30_000)return;
@@ -70,12 +70,18 @@ export async function POST(request:Request){
     const handle=async()=>{
       if(payload.action==='claim'){
         if(payload.workerProtocol!==2)throw new Error('This app requires the verified pipeline worker. Stop and restart the latest OneClick Colab cell before processing uploads.');
-        await touchStatus('ready','Colab L4 connected and watching for uploads.');
         const all=await jobs();
         if(all.some(j=>j.status==='processing'&&j.startedAt&&Date.now()-Date.parse(j.startedAt)<1200000))return {job:null,message:'A GPU job is already running.'};
-        const eligible=payload.semimountRecoveryVersion===1?all:all.filter(j=>!j.resumeSemimountAttempt);
-        const job=nextRelayJob(eligible,{...(payload.jobId?{jobId:payload.jobId}:{}),...(payload.sessionId?{sessionId:payload.sessionId}:{})});
-        if(!job)return {job:null,message:'No queued test. Queue a reconstruction in the app first.'};
+        const eligible=all.filter(j=>j.generateOpenSourceSemimount?(payload.semimountRecoveryVersion??0)>=2:!j.resumeSemimountAttempt);
+        const scope={...(payload.jobId?{jobId:payload.jobId}:{}),...(payload.sessionId?{sessionId:payload.sessionId}:{})};
+        const job=nextRelayJob(eligible,scope);
+        if(!job){
+          const waiting=nextRelayJob(all,scope);
+          const message=waiting?'A semi-mount is queued. Stop and rerun the OneClick cell to load the local FLUX correction.':'Colab L4 connected and watching for uploads.';
+          await touchStatus('ready',message);
+          return {job:null,message};
+        }
+        await touchStatus('processing','Colab L4 is claiming the queued reconstruction.');
         const session=await getSession(job.sessionId);
         if(session.analysisRevision!==job.analysisRevision){job.status='failed';job.error='Analysis revision changed before inference.';await saveJob(job);return {job:null,message:job.error};}
         if(!gatePassed(session.analysisGate,job.analysisRevision)){job.status='failed';job.error='This queued legacy analysis lacks current verification. Re-analyze the photograph before reconstructing.';job.finishedAt=new Date().toISOString();await saveJob(job);return {job:null,message:job.error};}

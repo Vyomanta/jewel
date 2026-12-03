@@ -1,4 +1,6 @@
 import {primaryEvidence} from './primary-evidence';
+import {HttpError} from '../http';
+import {isQuotaExceededError} from '../vision-request';
 import { GoogleGenAI } from '@google/genai';
 import sharp from 'sharp';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -137,6 +139,9 @@ export async function generateSemimountImage(
 
   // 2. Fallback path: generateContent with IMAGE response modality
   if (!rawBase64) {
+    if (isQuotaExceededError(lastError)) {
+      throw new HttpError('Gemini image editing has no available quota. Use the Colab FLUX option or upload a semi-mount image.', 429);
+    }
     try {
       usedModel = fallbackModel;
       const response = await ai.models.generateContent({

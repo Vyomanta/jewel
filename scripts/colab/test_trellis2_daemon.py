@@ -8,12 +8,53 @@ import tempfile
 from pathlib import Path
 import unittest
 import urllib.error
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from types import SimpleNamespace
 
 import trellis2_daemon as daemon
 
 
 class TestTrellis2Daemon(unittest.TestCase):
+    def test_resumed_quota_job_generates_only_image_three_and_blocks_3d_on_rejection(self) -> None:
+        source = io.BytesIO()
+        photo = daemon.Image.new("RGB", (40, 50), "white")
+        photo.save(source, "PNG")
+        job = {"id":"job", "leaseId":"lease", "original":base64.b64encode(source.getvalue()),
+               "generateOpenSourceSemimount":True, "resumeSemimountAttempt":3,
+               "gates":{"semimount":{"status":"failed","actionTaken":"Keep the metal and clear the stones"}}}
+        gpu = SimpleNamespace(total_memory=22*1024**3, name="mock L4")
+        torch = SimpleNamespace(cuda=SimpleNamespace(get_device_properties=lambda _:gpu))
+        pool = Mock(host_ram_gib=52.0)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(daemon, "Path", return_value=Path(tmp)), \
+             patch.dict("sys.modules", {"torch":torch}), patch.object(daemon, "post_api") as api, \
+             patch.object(daemon, "run_flux_edit", return_value=(photo, "test", 0.0)) as flux, \
+             patch.object(daemon, "verify_candidate", return_value={"pass":False, "totalScore":4, "defects":["Diamonds remain"]}) as verify:
+            with self.assertRaisesRegex(RuntimeError, "Diamonds remain"):
+                daemon.process_job(pool, job)
+        flux.assert_called_once()
+        self.assertEqual(verify.call_args.args[-1], 3)
+        self.assertEqual({call.args[0]["action"] for call in api.call_args_list}, {"progress"})
+        pool.get_trellis2.assert_not_called()
+
+    def test_local_correction_uses_aligned_stone_mask_and_local_base_model(self) -> None:
+        photo = daemon.Image.new("RGB", (200, 100), "white")
+        job = {"primaryCropBox":[100, 500, 900, 1000], "stones":[
+            {"box":[300, 600, 700, 800], "contour":[[10,10],[12,10],[10,12]]},
+        ]}
+        with patch.object(daemon, "post_api", side_effect=AssertionError("Unexpected image API call")), patch.object(daemon, "run_flux_edit") as flux:
+            daemon.run_local_correction(None, photo, job, "Preserve the clasp", 188, print)
+        args, kwargs = flux.call_args
+        mask = kwargs["stone_mask"]
+        self.assertEqual(mask.size, args[1].size)
+        full_mask = daemon.Image.new("L", photo.size)
+        full_mask.putpixel((140, 50), 255)
+        center = daemon.crop_primary_item(full_mask, job["primaryCropBox"]).getbbox()
+        self.assertEqual(mask.getpixel(center[:2]), 255)
+        self.assertEqual(mask.getpixel((0, 0)), 0)
+        self.assertIn("Preserve the clasp", args[2])
+        self.assertEqual(args[3], daemon.BASE_FLUX_MODEL)
+        self.assertEqual(photo.getpixel((140, 50)), (255, 255, 255))
+
     def test_verification_retries_the_same_bytes_and_keeps_negative_verdict(self) -> None:
         image = b"local candidate"
         error = urllib.error.HTTPError("https://example.test", 503, "unavailable", None, None)

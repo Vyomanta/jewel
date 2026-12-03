@@ -52,26 +52,16 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     // Path B: Automatic Gemini native image editing
     const data = RequestSchema.parse(await body(request).catch(() => ({})));
     const hint = data.hint?.trim();
-    try {
-      const result = await generateSemimountImage(session, hint ? { hint } : {});
-      const updated = {
-        ...session,
-        semimountUrl: result.semimountUrl,
-        semimountModel: result.semimountModel,
-        semimountRevision: result.semimountRevision,
-        ...(hint ? { semimountHint: hint } : {}),
-      };
-      await saveSession(updated);
-      return Response.json(updated);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('free_tier')) {
-        throw new Error(
-          'Your GEMINI_API_KEY is on the Free Tier (image-editing quota = 0). Either enable billing on Google AI Studio (~$0.07/image), OR click "Upload Semi-Mount Image" below to proceed right now on your connected Colab L4.',
-        );
-      }
-      throw err;
-    }
+    const result = await generateSemimountImage(session, hint ? { hint } : {});
+    const updated = {
+      ...session,
+      semimountUrl: result.semimountUrl,
+      semimountModel: result.semimountModel,
+      semimountRevision: result.semimountRevision,
+      ...(hint ? { semimountHint: hint } : {}),
+    };
+    await saveSession(updated);
+    return Response.json(updated);
   } catch (error) {
     return failure(error);
   }
