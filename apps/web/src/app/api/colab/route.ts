@@ -5,7 +5,7 @@ import {z} from 'zod';
 import {body} from '@/lib/http';
 import {assetUrl,bridgeToken,deleteStoreFile,getJob,getSession,hasSessionFile,hash,jobs,listStoreFiles,locked,readSessionFile,readStoreFile,saveJob,saveSession,writeSessionFile,writeStoreFile} from '@/lib/store';
 import {nextRelayJob} from '@/lib/relay-queue';
-import {requireGate} from '@/lib/pipeline';
+import {requireGate,gatePassed} from '@/lib/pipeline';
 import {verifyMetal3d} from '@/lib/vision/stage-verify';
 import {generateSemimountImage} from '@/lib/vision/semimount';
 import {verifySemimountImage} from '@/lib/vision/flux-verify';
@@ -77,7 +77,7 @@ export async function POST(request:Request){
         if(!job)return {job:null,message:'No queued test. Queue a reconstruction in the app first.'};
         const session=await getSession(job.sessionId);
         if(session.analysisRevision!==job.analysisRevision){job.status='failed';job.error='Analysis revision changed before inference.';await saveJob(job);return {job:null,message:job.error};}
-        requireGate(session.analysisGate,'Step 2 analysis',job.analysisRevision);
+        if(!gatePassed(session.analysisGate,job.analysisRevision)){job.status='failed';job.error='This queued legacy analysis lacks current verification. Re-analyze the photograph before reconstructing.';job.finishedAt=new Date().toISOString();await saveJob(job);return {job:null,message:job.error};}
         job.status='processing';job.startedAt=new Date().toISOString();job.leaseId=randomUUID();job.stage='Colab claimed this test';await saveJob(job);
         const views=job.mode==='single'?[]:await Promise.all(['front','side','top','rear'].map(async name=>({name,data:(await readSessionFile(session.id,`${name}.png`)).toString('base64')})));
         let sourceFile='reference.png';
@@ -95,7 +95,7 @@ export async function POST(request:Request){
       if(session.analysisRevision!==job.analysisRevision)throw new Error('The input revision changed.');
       if(payload.action==='progress'){await touchStatus('processing',payload.stage??'Processing on Colab L4');job.stage=payload.stage??'Processing';await saveJob(job);return {ok:true};}
       if(payload.action==='generate_semimount'){
-        requireGate(session.analysisGate,'Step 2 analysis',job.analysisRevision);
+        if(!gatePassed(session.analysisGate,job.analysisRevision)){job.status='failed';job.error='This queued legacy analysis lacks current verification. Re-analyze the photograph before reconstructing.';job.finishedAt=new Date().toISOString();await saveJob(job);return {job:null,message:job.error};}
         const generated=await generateSemimountImage(session,{hint:payload.prompt??job.semimountPrompt??'Preserve the exact source design'});
         return {ok:true,processed:(await readSessionFile(job.sessionId,'semimount.png')).toString('base64'),model:generated.semimountModel};
       }
