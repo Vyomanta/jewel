@@ -71,7 +71,17 @@ print("[DRIVE] Google Drive mounted.")
 ENV_ROOT = Path("/content/jewel-trellis2-env")
 TAR_PATH = Path("/content/drive/MyDrive/Jewel_Trellis2_Cache/env-py310-cu124.tar.gz")
 
-def find_env_dir(root: Path):
+def normalize_env_dir(root: Path):
+    # Fix accidental double-nested extraction (/content/jewel-trellis2-env/jewel-trellis2-env)
+    nested = root / root.name
+    if not (root / "bin" / "python").exists() and (nested / "bin" / "python").exists():
+        tmp = root.parent / "_jewel_env_hoist_tmp"
+        if tmp.exists():
+            shutil.rmtree(tmp)
+        shutil.move(str(nested), str(tmp))
+        shutil.rmtree(root, ignore_errors=True)
+        shutil.move(str(tmp), str(root))
+        print(f"[ENV] Fixed nested archive layout -> {root}")
     for name in ("python", "python3"):
         direct = root / "bin" / name
         if direct.exists():
@@ -82,7 +92,7 @@ def find_env_dir(root: Path):
                 return cand.parent.parent, cand
     return None, None
 
-ENV_DIR, PY_BIN = find_env_dir(ENV_ROOT)
+ENV_DIR, PY_BIN = normalize_env_dir(ENV_ROOT)
 if not PY_BIN:
     assert TAR_PATH.exists(), f"Cached env not found at {TAR_PATH}. Run initial setup once to build Drive cache."
     print("[ENV] Restoring cached TRELLIS.2 L4 environment from Drive (~2 min, once per runtime)...")
@@ -90,10 +100,10 @@ if not PY_BIN:
         post_api({"action": "heartbeat", "stage": "Restoring cached TRELLIS.2 L4 env from Drive (~2 min)..."}, timeout=20)
     except Exception:
         pass
-    ENV_ROOT.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["tar", "-xzf", str(TAR_PATH), "-C", str(ENV_ROOT)], check=True)
-    ENV_DIR, PY_BIN = find_env_dir(ENV_ROOT)
-    assert PY_BIN, f"Restored archive in {ENV_ROOT} but could not find bin/python inside it."
+    # Archive already contains top-level jewel-trellis2-env/ so extract into /content
+    subprocess.run(["tar", "-xzf", str(TAR_PATH), "-C", "/content"], check=True)
+    ENV_DIR, PY_BIN = normalize_env_dir(ENV_ROOT)
+    assert PY_BIN, f"Restored archive into /content but could not find bin/python under {ENV_ROOT}."
     print(f"[ENV] TRELLIS.2 environment ready at {ENV_DIR}!")
 else:
     print(f"[ENV] Cached TRELLIS.2 environment already active at {ENV_DIR}.")
@@ -115,26 +125,37 @@ for fn in ("trellis2_daemon.py", "trellis2_worker.py", "trellis2_conditioning.py
     if src.exists():
         shutil.copy2(src, TOOLS_DIR / fn)
 
-# 5. Launch Persistent Warm Resident GPU Daemon (models stay warm in RAM: ~1.5-2 min per upload!)
+# 5. Launch Persistent Warm Resident GPU Daemon & stream live stdout/stderr into Colab
 env = os.environ.copy()
 env["PYTHONPATH"] = f"/content/TRELLIS.2:{TOOLS_DIR}"
 env["CUDA_HOME"] = str(ENV_DIR)
 env["PATH"] = f"{ENV_DIR}/bin:" + env.get("PATH", "")
 env["LD_LIBRARY_PATH"] = f"{ENV_DIR}/lib:" + env.get("LD_LIBRARY_PATH", "")
 env["U2NET_HOME"] = "/content/drive/MyDrive/Jewel_Trellis2_Cache/rembg"
+env["OPENCV_IO_ENABLE_OPENEXR"] = "1"
 env["JEWEL_VERCEL_URL"] = VERCEL_URL
 env["JEWEL_BRIDGE_TOKEN"] = BRIDGE_TOKEN
 env["JEWEL_POLL_SECONDS"] = str(max(2, int(POLL_SECONDS)))
 env["PYTHONUNBUFFERED"] = "1"
 
+print(f"[DAEMON] Launching {PY_BIN} {TOOLS_DIR / 'trellis2_daemon.py'} ...", flush=True)
 proc = subprocess.Popen(
     [str(PY_BIN), "-u", str(TOOLS_DIR / "trellis2_daemon.py")],
     env=env,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True,
+    bufsize=1,
 )
 try:
-    proc.wait()
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        print(line, end="", flush=True)
+    rc = proc.wait()
+    if rc != 0:
+        print(f"\n❌ Daemon exited unexpectedly with code {rc} (see output above).", flush=True)
 except KeyboardInterrupt:
-    print("\n⏹ Stopping Jewel Warm L4 Daemon...")
+    print("\n⏹ Stopping Jewel Warm L4 Daemon...", flush=True)
     proc.terminate()
     try:
         proc.wait(timeout=10)
@@ -143,6 +164,6 @@ except KeyboardInterrupt:
 finally:
     try:
         post_api({"action": "offline", "stage": "Colab L4 turned OFF by user."}, timeout=10)
-        print("🔴 Vercel status set to OFFLINE.")
+        print("🔴 Vercel status set to OFFLINE.", flush=True)
     except Exception:
         pass

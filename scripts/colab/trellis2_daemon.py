@@ -18,6 +18,7 @@ import base64
 import concurrent.futures
 import gc
 import hashlib
+import importlib
 import json
 import os
 import shutil
@@ -29,6 +30,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+os.environ.setdefault("OPENCV_IO_ENABLE_OPENEXR", "1")
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 from PIL import Image
 
@@ -104,11 +108,46 @@ def post_api(payload: dict[str, Any], timeout: int = 120) -> dict[str, Any]:
     req = urllib.request.Request(
         API,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"X-Jewel-Token": BRIDGE_TOKEN, "Content-Type": "application/json"},
+        headers={
+            "X-Jewel-Token": BRIDGE_TOKEN,
+            "Content-Type": "application/json",
+            "User-Agent": "JewelColabWorker/2.0",
+        },
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def ensure_flux2_pipeline_cls(save_stage) -> Any:
+    """Import Flux2KleinPipeline, installing diffusers/accelerate/sentencepiece (--no-deps) once if missing."""
+    try:
+        from diffusers import Flux2KleinPipeline
+        return Flux2KleinPipeline
+    except ImportError:
+        pass
+
+    def _run_pip(args: list[str]) -> tuple[bool, str]:
+        p = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--no-deps", "--quiet", *args],
+            capture_output=True,
+            text=True,
+        )
+        return p.returncode == 0, (p.stderr or p.stdout or "").strip()
+
+    save_stage("Installing diffusers with FLUX.2-klein support (one-time, --no-deps)...")
+    ok, err = _run_pip(["--upgrade", "diffusers", "accelerate", "sentencepiece"])
+    importlib.invalidate_caches()
+    try:
+        from diffusers import Flux2KleinPipeline  # type: ignore
+        return Flux2KleinPipeline
+    except ImportError:
+        ok2, err2 = _run_pip(["https://github.com/huggingface/diffusers/archive/refs/heads/main.zip"])
+        importlib.invalidate_caches()
+        if not ok2:
+            raise RuntimeError(f"diffusers install failed: {err2[-400:] or err[-400:]}")
+        from diffusers import Flux2KleinPipeline  # type: ignore
+        return Flux2KleinPipeline
 
 
 class WarmModelPool:
@@ -166,9 +205,9 @@ class WarmModelPool:
 
     def _load_flux_into_ram(self, model_id: str, save_stage) -> Any:
         import torch
-        from diffusers import Flux2KleinPipeline
 
         if model_id not in self.flux_pipes:
+            Flux2KleinPipeline = ensure_flux2_pipeline_cls(save_stage)
             # Keep at most 1 cached FLUX model in RAM to stay well under Colab RAM limits
             if len(self.flux_pipes) >= 1:
                 self.flux_pipes.clear()
