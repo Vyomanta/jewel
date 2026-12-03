@@ -519,7 +519,10 @@ def run_flux_edit(
     if edit_mask is not None:
         # FLUX may redraw the entire setting. Only its proposed seat interiors
         # enter this candidate. The normal visual audit checks the composite.
-        edited = Image.composite(edited.convert("RGB"), preserved, edit_mask)
+        edited_rgb = edited.convert("RGB")
+        if edited_rgb.size != preserved.size:
+            edited_rgb = edited_rgb.resize(preserved.size, Image.Resampling.LANCZOS)
+        edited = Image.composite(edited_rgb, preserved, edit_mask)
     return edited, flux_mode, swap_s
 
 
@@ -719,8 +722,13 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
             current = job.get("semimountGeneration") or {}
             cur_prompt = ((gate.get("actionTaken") if gate.get("status") == "failed" else current.get("prompt"))
                           or cur_prompt)
+        requested_flux = str(job.get("fluxModelId") or "").strip()
+        prefer_base_first = (
+            requested_flux == BASE_FLUX_MODEL
+            or len(job.get("stones") or []) >= 8
+        )
         for g1_idx in range(resume - 1, 3):
-            model_to_use = FAST_FLUX_MODEL if g1_idx == 0 else BASE_FLUX_MODEL
+            model_to_use = (BASE_FLUX_MODEL if prefer_base_first else FAST_FLUX_MODEL) if g1_idx == 0 else BASE_FLUX_MODEL
             cand_path = work / f"semimount-attempt-{g1_idx + 1}.png"
             cached = None
             if job.get("resumeSemimountAttempt") == g1_idx + 1:

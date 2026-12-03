@@ -81,7 +81,12 @@ export default function MetalViewer({url,jobId,session}:{url:string;jobId?:strin
   const [auditStatus,setAuditStatus]=useState('Waiting for assembly');
   const [auditApproved,setAuditApproved]=useState(false);
   const [auditNonce,setAuditNonce]=useState(0);
+  const [upstreamRetryPrompt,setUpstreamRetryPrompt]=useState<string|null>(null);
+  const [retryingUpstream,setRetryingUpstream]=useState(false);
   const auditGeneration=useRef(0);
+  const restoredVerifiedRef=useRef(false);
+  const initialAuditDoneRef=useRef(false);
+  const skipEditDirtyRef=useRef(false);
   const latestIntent=useRef('');
   const userChanges=useRef<Record<string,unknown>>({});
   const pointerDownRef=useRef<{x:number;y:number}|null>(null);
@@ -113,7 +118,20 @@ export default function MetalViewer({url,jobId,session}:{url:string;jobId?:strin
       if(session?.analysis&&session.analysis.stones.length>0){
         const canonFrame=estimateJewelryFrame(metalGroup,itemCategory,itemSubType);
         const placed=restored?.stones??placeStonesOnJewelryMesh(metalGroup,canonFrame,session.analysis).placed;
-        if(restored){userChanges.current={savedCustomization:restored.intent};setMetal('Original PBR');setStoneColorOverrides(Object.fromEntries(placed.map(p=>[p.id,p.color])));}
+        skipEditDirtyRef.current=true;
+        if(restored){
+          restoredVerifiedRef.current=true;
+          initialAuditDoneRef.current=true;
+          userChanges.current={savedCustomization:restored.intent};
+          setMetal('Original PBR');
+          setStoneColorOverrides(Object.fromEntries(placed.map(p=>[p.id,p.color])));
+          setAuditApproved(true);
+          setAuditStatus('Step 5 verified snapshot restored. Ready for CAD export.');
+          setSavingEdits('Verified & saved');
+        }else{
+          restoredVerifiedRef.current=false;
+          initialAuditDoneRef.current=false;
+        }
         setAutoPlaced(placed);
         const detectedCenter=placed.find(p=>p.role==='center');
         if(detectedCenter?.color)setCenterColor(detectedCenter.color);
@@ -403,12 +421,43 @@ export default function MetalViewer({url,jobId,session}:{url:string;jobId?:strin
       e.model.position.x=0;
     }
   },[earringPairMode,loaded,metal,centerCutOverride,sideCutOverride,centerScale,sideScale,centerColor,sideColor,showStones,showHalo,showPave]);
-  async function persistLiveEdits(){setAuditNonce(n=>n+1);}
+  async function persistLiveEdits(){
+    setUpstreamRetryPrompt(null);
+    setAuditNonce(n=>n+1);
+  }
 
+  async function confirmUpstreamRetry(){
+    if(!jobId||!session?.id||!upstreamRetryPrompt||retryingUpstream)return;
+    setRetryingUpstream(true);
+    try{
+      setAuditStatus('Re-queuing improved semi-mount and 3D reconstruction on Colab…');
+      const retry=await fetch(`/api/jobs/${jobId}/retry`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({feedback:upstreamRetryPrompt})});
+      const next=await retry.json();
+      if(!retry.ok)throw new Error(next.error??'Upstream recovery stopped');
+      window.location.assign(`/?session=${session.id}&job=${next.id}`);
+    }catch(error){
+      setAuditStatus(`Upstream retry failed: ${(error as Error).message}`);
+      setRetryingUpstream(false);
+    }
+  }
+
+  // Mark pending edits cleanly when the user adjusts customizer controls (without wiping verification or freezing on every slider tick)
+  useEffect(()=>{
+    if(!loaded||!initialAuditDoneRef.current)return;
+    if(skipEditDirtyRef.current){skipEditDirtyRef.current=false;return;}
+    setAuditApproved(false);
+    setSavingEdits('Verify & Save for CAD');
+    setAuditStatus('Customizer edited — click "Verify & Save for CAD" when finished adjusting.');
+  },[metal,centerCutOverride,sideCutOverride,customHeadOn,centerScale,centerLift,centerOffsetX,centerOffsetZ,centerColor,sideScale,sideLift,sideColor,stoneColorOverrides,showHalo,showPave,showStones,mirrorOccluded,headCut,headSetting,headProngs,headSize,headY,headZ,headRotY,headStoneColor,headMetal,assembly]);
+
+  // Run Step 5 automatic verification ONCE on unverified initial load, and on-demand whenever the user clicks "Verify & Save for CAD"
   useEffect(()=>{
     if(!loaded||!jobId||!session?.analysisRevision||!engine.current)return;
+    if(auditNonce===0&&(restoredVerifiedRef.current||initialAuditDoneRef.current))return;
+    initialAuditDoneRef.current=true;
     const generation=++auditGeneration.current;
     const editRevision=crypto.randomUUID();
+    setUpstreamRetryPrompt(null);
     setAuditApproved(false);setAuditStatus('Step 5: checking current assembly…');
     const intent=Object.keys(userChanges.current).length?JSON.stringify(userChanges.current):'No user-requested design changes: match the original photograph exactly.';
     latestIntent.current=intent;
@@ -418,12 +467,13 @@ export default function MetalViewer({url,jobId,session}:{url:string;jobId?:strin
         const invalid=await invalidation;if(!invalid.ok)throw new Error('Could not invalidate the previous verification');
         if(generation!==auditGeneration.current)return;
         let baseline:VerifiedLayout|undefined;
+        let workingPlaced=autoPlaced;
         for(let round=0;round<=3;round++){
           if(generation!==auditGeneration.current||!engine.current)return;
           setAuditStatus(`Step 5: visual + geometry check ${round+1}/4…`);
           const e=engine.current;
           const shot=captureContactSheet(e,itemCategory);
-          const snap=await captureAssembly(e,autoPlaced,{jobId,analysisRevision:session.analysisRevision!,metalHex:metal==='Original PBR'?null:activeMetalHex(metal),intent});
+          const snap=await captureAssembly(e,workingPlaced,{jobId,analysisRevision:session.analysisRevision!,metalHex:metal==='Original PBR'?null:activeMetalHex(metal),intent});
           baseline??=snap.layout;
           const raw=new Uint8Array(await snap.metal.arrayBuffer());
           const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',raw)),b=>b.toString(16).padStart(2,'0')).join('');
@@ -440,23 +490,35 @@ export default function MetalViewer({url,jobId,session}:{url:string;jobId?:strin
           if(generation!==auditGeneration.current)return;
           if(!response.ok)throw new Error(verdict.error??'Assembly verification unavailable');
           window.dispatchEvent(new Event('jewel-pipeline-updated'));
-          if(verdict.reachedTarget){setAuditApproved(true);setAuditStatus(`Step 5 passed (${verdict.totalScore}/10). Exact assembly saved for CAD.`);setSavingEdits('Verified & saved');return;}
+          if(verdict.pass||verdict.reachedTarget){
+            // Persist any auto-repaired placements back into React state so subsequent clicks never revert them
+            if(workingPlaced!==autoPlaced){skipEditDirtyRef.current=true;setAutoPlaced(workingPlaced);}
+            setAuditApproved(true);
+            setAuditStatus(`Step 5 passed (${verdict.totalScore}/10). Exact assembly saved for CAD.`);
+            setSavingEdits('Verified & saved');
+            return;
+          }
           if(verdict.repairDirectives?.route==='gate1_semimount_retry'){
-            setAuditStatus('Step 5 identified an upstream metal defect — re-running semi-mount and reconstruction…');
-            const retry=await fetch(`/api/jobs/${jobId}/retry`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({feedback:verdict.repairDirectives.refinedFluxPrompt??verdict.defects.join('; ')})});
-            const next=await retry.json();if(!retry.ok)throw new Error(next.error??'Upstream recovery stopped');
-            window.location.assign(`/?session=${session.id}&job=${next.id}`);return;
+            const msg=verdict.repairDirectives.refinedFluxPrompt??(verdict.defects??[]).join('; ')??'Underlying metal geometry needs regeneration.';
+            setUpstreamRetryPrompt(msg);
+            setAuditStatus(`Step 5 detected an upstream metal defect (${verdict.totalScore}/10): ${(verdict.defects??[]).join('; ')||verdict.summary}`);
+            setSavingEdits('Metal rebuild suggested');
+            return;
           }
           if(round===3||!verdict.repairedPlacement){
-            setAuditStatus(`Step 5 blocked: ${(verdict.defects??[]).join('; ')||verdict.summary}`);setSavingEdits('Needs correction');return;
+            if(workingPlaced!==autoPlaced){skipEditDirtyRef.current=true;setAutoPlaced(workingPlaced);}
+            setAuditStatus(`Step 5 needs adjustment (${verdict.totalScore}/10): ${(verdict.defects??[]).join('; ')||verdict.summary}`);
+            setSavingEdits('Verify & Save for CAD');
+            return;
           }
           setAuditStatus(`Step 5: applying bounded correction ${round+1}/3…`);
-          applySceneRepair(e,verdict.repairedPlacement.placed,verdict.repairedPlacement.metalHex);
+          workingPlaced=verdict.repairedPlacement.placed;
+          applySceneRepair(e,workingPlaced,verdict.repairedPlacement.metalHex);
         }
-      }catch(error){if(generation===auditGeneration.current){setAuditStatus(`Verification stopped: ${(error as Error).message}`);setSavingEdits('Unverified');}}
-    })();},1200);
+      }catch(error){if(generation===auditGeneration.current){setAuditStatus(`Verification stopped: ${(error as Error).message}`);setSavingEdits('Retry Verification');}}
+    })();},600);
     return()=>{clearTimeout(timer);auditGeneration.current++;};
-  },[loaded,jobId,session?.analysisRevision,autoPlaced,assembly,metal,centerCutOverride,sideCutOverride,customHeadOn,centerScale,centerLift,centerOffsetX,centerOffsetZ,centerColor,sideScale,sideLift,sideColor,stoneColorOverrides,showHalo,showPave,showStones,mirrorOccluded,headCut,headSetting,headProngs,headSize,headY,headZ,headRotY,headStoneColor,headMetal,auditNonce]);
+  },[loaded,jobId,session?.analysisRevision,auditNonce]);
   function save(data:Blob,name:string){const link=document.createElement('a'),href=URL.createObjectURL(data);link.href=href;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(href),1000);}
   async function download(){const e=engine.current;if(!e)return;try{const object=e.model.clone(true);object.position.set(0,0,0);object.traverse(o=>{if(o instanceof THREE.Mesh&&o.material instanceof THREE.ShaderMaterial&&o.userData.exportMaterial instanceof THREE.Material){o.material=o.userData.exportMaterial;}});object.getObjectByName('Separate editable gemstones')!.visible=true;const exported=new THREE.Scene();exported.name='Metal and independent gemstones with studio lights';exported.userData={physicalScaleKnown:false,assembly,lightingPreset:{metal,exposure,roughness,lighting,environment:'Procedural room environment is viewer-only; preset saved separately'}};const key=e.key.clone(),fill=e.fill.clone();key.name='Studio key';fill.name='Studio fill';exported.add(object,key,fill);const glb=await new GLTFExporter().parseAsync(exported,{binary:true});if(glb instanceof ArrayBuffer)save(new Blob([glb],{type:'model/gltf-binary'}),assembly?'jewelry-assembly-preview.glb':'jewelry-metal-preview.glb');}catch{setError('Preview export failed. Use the untouched mesh download instead.');}}
   function handleCanvasPointerDown(ev: React.PointerEvent<HTMLDivElement>) {
@@ -505,7 +567,15 @@ export default function MetalViewer({url,jobId,session}:{url:string;jobId?:strin
       return st ? `${st.role === 'halo' ? 'Halo' : 'Side Pavé'} ${id}` : id;
     })
     .slice(0, 3);
-  return <div className="viewer-card" onChangeCapture={event=>{const input=event.target as HTMLInputElement;const label=input.getAttribute('aria-label')??input.closest('label')?.textContent??input.name??'control';userChanges.current[label]=input.type==='checkbox'?input.checked:input.value;}}><p role="status" aria-live="polite" className={auditApproved?'notice':'muted'}>{auditStatus}</p><div ref={mount} className="viewer-canvas" aria-label="Interactive metal model" onPointerDown={handleCanvasPointerDown} onPointerUp={handleCanvasPointerUp} style={{cursor:'pointer'}}/>{error&&<p className="error">{error}</p>}
+  return <div className="viewer-card" onChangeCapture={event=>{const input=event.target as HTMLInputElement;const label=input.getAttribute('aria-label')??input.closest('label')?.textContent??input.name??'control';userChanges.current[label]=input.type==='checkbox'?input.checked:input.value;}}><p role="status" aria-live="polite" className={auditApproved?'notice':'muted'}>{auditStatus}</p>
+    {upstreamRetryPrompt&&<div className="panel" style={{marginBottom:'0.5rem',padding:'0.6rem 0.9rem',display:'flex',flexWrap:'wrap',alignItems:'center',justifyContent:'space-between',gap:'0.5rem'}}>
+      <span className="tiny">Upstream metal geometry defect detected. Confirm before starting a new Colab GPU run:</span>
+      <div style={{display:'flex',gap:'0.4rem'}}>
+        <button type="button" className="primary" style={{fontSize:'0.78rem',padding:'0.3rem 0.7rem'}} disabled={retryingUpstream} onClick={confirmUpstreamRetry}>{retryingUpstream?'Queuing…':'Rebuild Semi-Mount & 3D on Colab'}</button>
+        <button type="button" className="secondary" style={{fontSize:'0.78rem',padding:'0.3rem 0.7rem'}} onClick={()=>setUpstreamRetryPrompt(null)}>Keep Editing Here</button>
+      </div>
+    </div>}
+    <div ref={mount} className="viewer-canvas" aria-label="Interactive metal model" onPointerDown={handleCanvasPointerDown} onPointerUp={handleCanvasPointerUp} style={{cursor:'pointer'}}/>{error&&<p className="error">{error}</p>}
     {sideRoleStones.length>0&&<div className="panel" style={{marginTop:'0.5rem',padding:'0.65rem 0.9rem',display:'flex',flexWrap:'wrap',alignItems:'center',gap:'0.55rem',justifyContent:'space-between'}}>
       <div style={{fontSize:'0.82rem'}}>
         {selectedStoneIds.length>0

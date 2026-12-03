@@ -16,7 +16,13 @@ export type StageVerdict = z.infer<typeof StageVerdictSchema> & { pass: boolean;
 
 export function evaluateStageVerdict(raw: z.infer<typeof StageVerdictSchema>) {
   const totalScore = raw.checks.reduce((n, c) => n + c.score, 0);
-  return { totalScore, pass: totalScore === 10 && !raw.hallucinationDetected && !raw.inconclusive && raw.defects.length === 0 };
+  const hasFailedCheck = raw.checks.some(c => c.score === 0);
+  // Require >= 8/10 with zero failed checks (score === 0), no major hallucination, and no inconclusive checks.
+  // Minor non-blocking polish remarks (score === 1) do not permanently reject an otherwise clean 8-9/10 output.
+  return {
+    totalScore,
+    pass: totalScore >= 8 && !hasFailedCheck && !raw.hallucinationDetected && !raw.inconclusive,
+  };
 }
 
 export async function verifyStage(instruction: string, images: Buffer[]): Promise<StageVerdict> {

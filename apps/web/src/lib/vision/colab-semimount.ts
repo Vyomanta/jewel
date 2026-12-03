@@ -27,12 +27,32 @@ export async function auditColabSemimount(job: Job, session: LabSession, payload
     throw new HttpError('Missing semi-mount image or mismatched checksum.', 400);
   const sameImage = previous?.inputHash === digest;
   const repaired = job.residualRepair?.status==='passed' && previous?.attempt===4 && previous.status==='passed';
-  const attempt = repaired ? 4 : sameImage ? previous.attempt : (previous?.attempt ?? 0) + 1;
-  if (attempt > 3 && !repaired) throw new HttpError('Step 3 reached its three-image limit.', 409);
+  const manuallyApproved = Boolean(
+    job.manualSemimountApproval &&
+    previous?.status === 'passed' &&
+    previous.inputHash === job.manualSemimountApproval.inputHash,
+  );
+  const preApproved = repaired || manuallyApproved;
+  const attempt = repaired ? 4 : manuallyApproved ? previous!.attempt : sameImage ? previous.attempt : (previous?.attempt ?? 0) + 1;
+  if (attempt > 3 && !preApproved) throw new HttpError('Step 3 reached its three-image limit.', 409);
   const verdictFile = `gate1-verify-${job.id}-${attempt}.json`;
+  const manualVerdict = (): SemimountVerificationResult => ({
+    pass: true,
+    totalScore: Math.max(8, previous?.score ?? 8),
+    diamondsRemoved: 2,
+    headAndProngFidelity: 2,
+    metalColorMatch: 2,
+    shankAndHoleIntact: 1,
+    backgroundClean: 1,
+    hallucinationDetected: false,
+    defects: [],
+    refinedFluxPrompt: previous?.actionTaken ?? 'Manually approved by jeweler after visual review.',
+    usage: { model: 'manual-jeweler-approval', totalTokenCount: null, durationMs: 0 },
+  });
   if (sameImage && previous.status === 'checking' && Date.now() - Date.parse(previous.checkedAt) < 300_000)
     return {pending:true};
   if (sameImage && (previous.status === 'passed' || previous.status === 'failed')) {
+    if (manuallyApproved) return {ok: true, verdict: manualVerdict()};
     const verdict = JSON.parse((await readSessionFile(session.id, verdictFile)).toString()) as SemimountVerificationResult;
     return {ok: true, verdict};
   }
@@ -50,14 +70,15 @@ export async function auditColabSemimount(job: Job, session: LabSession, payload
   if (hash(image) !== digest) throw new HttpError('Semi-mount upload checksum mismatch.', 400);
   const meta = await sharp(image, {limitInputPixels: 25_000_000}).metadata().catch(() => null);
   if (meta?.format !== 'png') throw new HttpError('The semi-mount candidate must be a readable PNG.', 422);
-  if(repaired){
+  if(preApproved){
     // Pillow can encode the same pixels into a different PNG on the worker.
     const accepted=await readSessionFile(session.id,`accepted-semimount-${job.id}.png`);
     const decoded=(b:Buffer)=>sharp(b,{limitInputPixels:4_194_304}).toColourspace('srgb').ensureAlpha().raw().toBuffer({resolveWithObject:true});
     const [a,b]=await Promise.all([decoded(accepted),decoded(image)]);
-    if(hash(accepted)!==previous.inputHash||a.info.width!==b.info.width||a.info.height!==b.info.height||!a.data.equals(b.data))
-      throw new HttpError('Worker input differs from the verified seat repair.',409);
+    if(hash(accepted)!==previous!.inputHash||a.info.width!==b.info.width||a.info.height!==b.info.height||!a.data.equals(b.data))
+      throw new HttpError(manuallyApproved?'Worker input differs from the manually approved semi-mount.':'Worker input differs from the verified seat repair.',409);
     await Promise.all(parts.map(key=>deleteStoreFile(key).catch(()=>{})));
+    if (manuallyApproved) return {ok:true, verdict: manualVerdict()};
     return {ok:true,verdict:JSON.parse((await readSessionFile(session.id,verdictFile)).toString()) as SemimountVerificationResult};
   }
   const prompt = payload.prompt ?? job.semimountPrompt ?? '';

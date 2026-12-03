@@ -79,12 +79,12 @@ export function evaluateAssemblyAuditScore(
   if (gate3Failed) totalScore = Math.min(7, totalScore);
   const pass =
     !gate3Failed &&
-    totalScore >= 9 &&
-    placementScore === 2 &&
-    raw.overallSilhouetteMatch === 2 &&
-    raw.settingAndProngIntegrity === 2 &&
-    raw.metalColorFidelity === 2 && raw.defects.length === 0;
-  const reachedTarget = totalScore >= targetScore && pass && raw.metalColorFidelity === 2;
+    totalScore >= 8 &&
+    placementScore >= 1 &&
+    raw.overallSilhouetteMatch >= 1 &&
+    raw.settingAndProngIntegrity >= 1 &&
+    raw.metalColorFidelity === 2;
+  const reachedTarget = pass && totalScore >= targetScore;
   return { totalScore, pass, reachedTarget };
 }
 

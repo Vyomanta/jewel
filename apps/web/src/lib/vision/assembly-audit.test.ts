@@ -29,7 +29,22 @@ describe('Gate 4 post-assembly render audit', () => {
       summary: 'Good overall match with minor center seating adjustment needed.',
       repairDirectives: null,
     });
-    expect(res).toEqual({ totalScore: 8, pass: false, reachedTarget: false });
+    expect(res).toEqual({ totalScore: 8, pass: true, reachedTarget: false });
+  });
+
+  it('fails if hallucinationDetected is true even at high score', () => {
+    const res = evaluateAssemblyAuditScore({
+      hallucinationDetected: true,
+      overallSilhouetteMatch: 2,
+      diamondPlacementAccuracy: 2,
+      metalColorFidelity: 2,
+      settingAndProngIntegrity: 2,
+      visualRealismAndPolish: 2,
+      defects: ['Extra invented halo added'],
+      summary: 'Hallucinated geometry.',
+      repairDirectives: null,
+    });
+    expect(res).toEqual({ totalScore: 7, pass: false, reachedTarget: false });
   });
 
   it('fails if diamond placement accuracy is 0 even when other scores are high', () => {

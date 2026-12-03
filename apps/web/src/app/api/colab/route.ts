@@ -4,9 +4,7 @@ import sharp from 'sharp';
 import {z} from 'zod';
 import {body,HttpError} from '@/lib/http';
 import {assetUrl,bridgeToken,deleteStoreFile,getJob,getSession,hasSessionFile,hash,jobs,listStoreFiles,locked,readSessionFile,readStoreFile,saveJob,saveSession,writeSessionFile,writeStoreFile} from '@/lib/store';
-import {canInspectResiduals,nextRelayJob} from '@/lib/relay-queue';
-import {repairResidualStones} from '@/lib/vision/repair-semimount';
-import {after} from 'next/server';
+import {nextRelayJob} from '@/lib/relay-queue';
 import {requireGate,gatePassed} from '@/lib/pipeline';
 import {verifyMetal3d} from '@/lib/vision/stage-verify';
 import {generateSemimountImage} from '@/lib/vision/semimount';
@@ -162,7 +160,6 @@ export async function POST(request:Request){
       }
       if(payload.action==='failed'){
         job.status='failed';job.error=payload.error??'Colab reconstruction failed.';job.finishedAt=new Date().toISOString();await saveJob(job);
-        if(canInspectResiduals(job))after(async()=>{try{await repairResidualStones(job.id);}catch(error){console.warn('Residual inspection stopped',job.id,error instanceof Error?error.name:'error');}});
         return {ok:true};
       }
       const chunkPrefix=`jobs/chunks/${job.id}/`;

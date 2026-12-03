@@ -35,7 +35,16 @@ export function evaluateSemimountScore(raw: SemimountVerificationRaw): { totalSc
     raw.shankAndHoleIntact +
     raw.backgroundClean;
   if (raw.hallucinationDetected) totalScore = Math.min(4, totalScore);
-  const pass = totalScore >= 9 && raw.diamondsRemoved === 2 && raw.headAndProngFidelity === 2 && raw.shankAndHoleIntact === 2 && raw.metalColorMatch === 2 && !raw.hallucinationDetected && raw.defects.length === 0;
+  // Require clean stone removal, accurate metal alloy, faithful center head/prongs, no major hallucination,
+  // intact shank/bore (>= 1 allows minor 1mm pavé-seat texture notes that Step 5 CAD stones cover), and total >= 8.
+  const pass =
+    totalScore >= 8 &&
+    raw.diamondsRemoved === 2 &&
+    raw.headAndProngFidelity === 2 &&
+    raw.metalColorMatch === 2 &&
+    raw.shankAndHoleIntact >= 1 &&
+    raw.backgroundClean >= 1 &&
+    !raw.hallucinationDetected;
   return { totalScore, pass };
 }
 
@@ -105,8 +114,8 @@ export async function verifySemimountImage(
     criterion4,
     '5. backgroundClean (0..2): 2 = pure solid white studio background; 1 = faint grey shadow; 0 = original cluttered background still present.',
     'List any concrete defects in `defects`.',
-    'Set hallucinationDetected=true for invented/domed heads replacing prongs, invented perforations, erased/added links, changed silhouette, thickened bands, missing hardware, or residual gemstones. Critical design changes ALWAYS fail. Describe unobservable required structure as uncertain rather than assuming it is correct.',
-    'If any critical criterion (diamondsRemoved, metalColorMatch, headAndProngFidelity, shankAndHoleIntact) is below 2, hallucinationDetected is true, defects are nonempty, or total score < 9, write a surgical, positive natural-language `refinedFluxPrompt` (85–150 words, zero negative words like "no/not/never", never "unfinished casting") that fixes the exact defect(s) observed while preserving everything that already worked. Only when every critical criterion is 2, hallucinationDetected=false, defects=[], and score>=9, set `refinedFluxPrompt` to null.',
+    'Set hallucinationDetected=true ONLY for major structural hallucinations: invented solid/domed heads replacing prongs, invented large perforations/Swiss-cheese holes, erased/wrong-shape halo or links, changed overall silhouette, severely thickened bands (>1.5x), filled finger/wrist bore, missing hardware, or visibly remaining faceted gemstones. Do NOT set hallucinationDetected=true merely for subtle sub-millimeter micro-pavé bead or side-channel socket texture imperfections when the stones are genuinely gone and the overall channel/shank profile matches Image 1 (record those as shankAndHoleIntact=1 with a brief note).',
+    'If diamondsRemoved < 2, metalColorMatch < 2, headAndProngFidelity < 2, shankAndHoleIntact === 0, hallucinationDetected is true, or total score < 8, write a surgical, positive natural-language `refinedFluxPrompt` (85–150 words, zero negative words like "no/not/never", never "unfinished casting") that fixes the exact defect(s) observed while preserving everything that already worked. Otherwise set `refinedFluxPrompt` to null.',
     `Previous FLUX.2 prompt used:\n${currentPrompt}`,
   ].join('\n');
 

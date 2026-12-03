@@ -15,7 +15,7 @@ type Props = {
   onUploadSemimount: (file: File) => Promise<void>;
   onQueueOpenSourceSemimount: (hint: string, customPrompt?: string) => Promise<void>;
   onQueue3D: (useSemimount: boolean) => Promise<void>;
-  onResumeVerification: (stage:'semimount'|'residuals') => Promise<void>;
+  onResumeVerification: (stage:'semimount'|'residuals'|'approve_semimount') => Promise<void>;
   onCancelJob: () => Promise<void>;
   onOpen3D: () => void;
 };
@@ -39,8 +39,40 @@ export default function SemimountStep({
   const [hint, setHint] = useState(session.semimountHint ?? '');
   const [fluxPrompt, setFluxPrompt] = useState(session.fluxSemimountPrompt ?? '');
   const uploadInput = useRef<HTMLInputElement>(null);
+  const category = session.analysis?.category ?? 'ring';
+  const categoryLabel = category.charAt(0).toUpperCase() + category.slice(1);
   const hasSemimount = Boolean(session.semimountUrl);
+  const proofGate = job?.gates?.semimount;
+  const showActiveProof = Boolean(
+    proofGate?.proofUrl && (!hasSemimount || job?.status === 'failed' || job?.status === 'processing'),
+  );
+  const displaySemimountUrl = showActiveProof
+    ? proofGate?.proofUrl
+    : (session.semimountUrl ?? job?.residualRepair?.proofUrl ?? proofGate?.proofUrl);
+  const canApproveProof = Boolean(
+    job?.status === 'failed' && proofGate?.status !== 'passed' && proofGate?.proofUrl,
+  );
   const completed = job?.status === 'completed' && Boolean(job.modelUrl);
+  const semimountBadge = showActiveProof && proofGate?.status === 'failed'
+    ? 'Needs review'
+    : showActiveProof && proofGate?.status === 'inconclusive'
+      ? 'Unverified'
+      : showActiveProof && proofGate?.status === 'checking'
+        ? 'Checking'
+        : displaySemimountUrl
+          ? job?.manualSemimountApproval ? 'Approved' : 'Ready'
+          : 'Pending';
+  const semimountCaption = showActiveProof && proofGate?.status === 'failed'
+    ? `Step 3 proof ${proofGate.attempt}/${proofGate.maxAttempts} (${proofGate.score ?? '?'}/10) · inspect closely before approving or regenerating`
+    : showActiveProof && proofGate?.status === 'inconclusive'
+      ? `Step 3 proof ${proofGate.attempt}/${proofGate.maxAttempts} · verification inconclusive`
+      : showActiveProof && proofGate?.status === 'checking'
+        ? `Inspecting FLUX.2 proof ${proofGate.attempt}/${proofGate.maxAttempts} against the original photo…`
+        : hasSemimount
+          ? `Generated via ${session.semimountModel ?? 'Gemini Image Edit'} · hollow seats ready for TRELLIS.2`
+          : displaySemimountUrl
+            ? 'Saved Step 3 proof image ready for inspection'
+            : 'Not generated yet';
 
   useEffect(() => {
     if (session.fluxSemimountPrompt) {
@@ -67,7 +99,7 @@ export default function SemimountStep({
       <div className="semimount-compare">
         <article className="image-card">
           <div className="study-image">
-            <img src={session.imageUrl} alt="Original uploaded ring" />
+            <img src={session.imageUrl} alt={`Original uploaded ${category}`} />
           </div>
           <div className="image-caption">
             <div>
@@ -80,14 +112,16 @@ export default function SemimountStep({
 
         <article className="image-card">
           <div className="study-image">
-            {hasSemimount ? (
-              <img src={session.semimountUrl} alt="AI metal-only hollow semi-mount" />
+            {displaySemimountUrl ? (
+              <a href={displaySemimountUrl} target="_blank" rel="noreferrer" title="Inspect full-size semi-mount proof">
+                <img src={displaySemimountUrl} alt="AI metal-only hollow semi-mount" />
+              </a>
             ) : (
               <div className="semimount-empty">
                 <p className="eyebrow">READY TO GENERATE</p>
                 <strong>Empty metal semi-mount</strong>
                 <p className="muted tiny">
-                  Click below to remove all diamonds while keeping exact prongs, gallery &amp; camera angle (~$0.07 via Gemini).
+                  Click below to remove all diamonds on Colab L4 (Free FLUX.2) or Gemini while keeping exact prongs, gallery &amp; camera angle.
                 </p>
               </div>
             )}
@@ -95,13 +129,9 @@ export default function SemimountStep({
           <div className="image-caption">
             <div>
               <h3>Metal-only semi-mount</h3>
-              <p>
-                {hasSemimount
-                  ? `Generated via ${session.semimountModel ?? 'Gemini Image Edit'} · hollow seats ready for TRELLIS.2`
-                  : 'Not generated yet'}
-              </p>
+              <p>{semimountCaption}</p>
             </div>
-            <span className="badge">{hasSemimount ? 'Ready' : 'Pending'}</span>
+            <span className="badge">{semimountBadge}</span>
           </div>
         </article>
       </div>
@@ -201,7 +231,7 @@ export default function SemimountStep({
 
           {completed && (
             <button className="secondary" onClick={onOpen3D}>
-              Open 3D Ring Studio →
+              Open 3D {categoryLabel} Studio →
             </button>
           )}
         </div>
@@ -225,6 +255,34 @@ export default function SemimountStep({
               <small>
                 Job {job.id.slice(0, 8)} · {job.generateOpenSourceSemimount ? 'FLUX semi-mount' : job.useSemimount ? 'Hollow semi-mount input' : 'Masked photo input'}
               </small>
+              {canApproveProof && (
+                <div style={{ marginTop: 10 }}>
+                  <div className="button-row" style={{ gap: 8 }}>
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={!!busy}
+                      onClick={() => onResumeVerification('approve_semimount')}
+                    >
+                      Approve Shown Proof &amp; Build 3D (Manual Override)
+                    </button>
+                    {proofGate?.proofUrl && (
+                      <a
+                        href={proofGate.proofUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="secondary"
+                        style={{ padding: '8px 12px', textDecoration: 'none' }}
+                      >
+                        Inspect Full Proof ↗
+                      </a>
+                    )}
+                  </div>
+                  <p className="muted tiny" style={{ marginTop: 6 }}>
+                    If the semi-mount shown above has all diamonds removed and accurate metal structure, approve it manually to skip FLUX regeneration and build 3D now.
+                  </p>
+                </div>
+              )}
               {job.residualRepair && <div>
                 {job.residualRepair.status==='failed' && <p>{job.residualRepair.proofUrl ? '' : job.residualRepair.message+' '}Upload a photo of this empty setting or a jeweler-reviewed metal image to continue.</p>}
                 {job.residualRepair.status==='inconclusive' && <p>{job.residualRepair.message}</p>}

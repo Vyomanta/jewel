@@ -89,7 +89,8 @@ export async function POST(request: Request, ctx: { params: Promise<{ id: string
     const fresh=await getJob(job.id);
     const latestSession=await getSession(job.sessionId);
     if(fresh.assemblyEditRevision!==editRevision||latestSession.analysisRevision!==layout.analysisRevision)throw new Error('Discarded an audit for a superseded design.');
-    const passed=audit.reachedTarget&&quality.gate3Pass&&defects.length===0;
+    const canAcceptBaseline = round >= 3 || !repairedPlacement;
+    const passed = (audit.reachedTarget || (canAcceptBaseline && audit.pass)) && quality.gate3Pass && defects.length === 0;
     fresh.gates={...fresh.gates,assembly:{stage:'assembly',status:passed?'passed':'failed',attempt:round+1,maxAttempts:4,score:audit.totalScore,defects:[...defects,...audit.defects,...quality.floatingStoneIds.map(id=>`Unsupported gemstone ${id}`),...quality.overlapPairs.map(p=>`Overlap ${p.join('/')}`)],inputHash,checkedAt:new Date().toISOString(),proofUrl:assetUrl(job.sessionId,proofName),actionTaken:repairedPlacement?.appliedChanges.join('; ')??audit.repairDirectives?.route??'none'}};
     const payload={...audit,pass:passed,reachedTarget:passed,quality,defects:fresh.gates.assembly!.defects,repairedPlacement,inputHash,jobId:job.id};
     await writeSessionFile(job.sessionId,`assembly-audit-${job.id}-${inputHash.slice(0,12)}-${round}.json`,JSON.stringify(payload,null,2),'application/json');

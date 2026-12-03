@@ -171,14 +171,13 @@ export default function Page() {
 
   useEffect(() => {
     if (!job) return;
-    const recentFailure=job.status==='failed'&&job.gates?.semimount?.attempt===3&&
-      (!job.residualRepair||job.residualRepair.status==='checking')&&Date.now()-Date.parse(job.finishedAt??'')<310_000;
-    if (!['queued', 'processing'].includes(job.status) && !recentFailure) return;
+    const checkingResiduals = job.status === 'failed' && job.residualRepair?.status === 'checking' && Date.now() - Date.parse(job.finishedAt ?? '') < 310_000;
+    if (!['queued', 'processing'].includes(job.status) && !checkingResiduals) return;
     let active = true, pending = false;
     const version = inputVersion.current;
     const timer = setInterval(() => {
       if (pending) return;
-      if(recentFailure&&Date.now()-Date.parse(job.finishedAt??'')>=310_000){clearInterval(timer);return;}
+      if (checkingResiduals && Date.now() - Date.parse(job.finishedAt ?? '') >= 310_000) { clearInterval(timer); return; }
       pending = true;
       api<Job>(`/api/jobs/${job.id}`)
         .then(next => {
@@ -852,10 +851,26 @@ export default function Page() {
                       onQueue3D={queue3D}
                       onResumeVerification={async (stage) => {
                         if (!job) return;
-                        setBusy('Resuming semi-mount verification…');
+                        setBusy(
+                          stage === 'approve_semimount'
+                            ? 'Approving Step 3 proof & queuing 3D metal build on Colab L4…'
+                            : 'Resuming semi-mount verification…',
+                        );
                         setError('');
+                        setNotice('');
                         try {
-                          setJob(await api<Job>(`/api/jobs/${job.id}/retry`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({stage})}));
+                          const updatedJob = await api<Job>(`/api/jobs/${job.id}/retry`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ stage }),
+                          });
+                          setJob(updatedJob);
+                          if (stage === 'approve_semimount' && session) {
+                            const updatedSession = await api<LabSession>(`/api/sessions/${session.id}`);
+                            setSession(updatedSession);
+                            setNotice('Step 3 proof manually approved — queued for TRELLIS.2 3D build on Colab L4.');
+                          }
+                          window.dispatchEvent(new Event('jewel-pipeline-updated'));
                         } catch (e) { setError((e as Error).message); }
                         finally { setBusy(''); }
                       }}

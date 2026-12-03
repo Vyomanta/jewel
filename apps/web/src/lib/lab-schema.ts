@@ -163,6 +163,13 @@ export type Job = {
     startedAt:string; message:string; proofUrl?:string; reportUrl?:string; editedRegions?:number; sourceAttempt?:number;
   };
   semimountGeneration?: {attempt: number; prompt: string};
+  manualSemimountApproval?: {
+    approvedAt: string;
+    sourceAttempt: number;
+    originalScore: number | null;
+    inputHash: string;
+    proofUrl?: string;
+  };
   resumeSemimountAttempt?: number;
   id: string; sessionId: string; analysisRevision: string;
   category?: Analysis['category'];

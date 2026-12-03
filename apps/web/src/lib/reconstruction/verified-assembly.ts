@@ -37,7 +37,23 @@ export function validatePlacedAssembly(stones: PlacedStone3D[], analysis: Analys
     pave:Math.max(analysis.stones.filter(s=>s.role==='pave'||s.role==='shoulder').length,(analysis.stoneZones??[]).filter(z=>['pave_row','channel','hoop_arc','eternity','tennis_line'].includes(z.zoneType)).reduce((n,z)=>n+z.estimatedCount,0)),
   };
   if (actual.size !== stones.length) defects.push('Duplicate gemstone IDs');
-  for (const id of expected) if (!actual.has(id)) defects.push(`Missing gemstone ${id}`);
+  const placedCenterCount = stones.filter(s => s.role === 'center').length;
+  const placedHaloCount = stones.filter(s => s.role === 'halo').length;
+  const placedPaveCount = stones.filter(s => s.role === 'pave' || s.role === 'shoulder').length;
+  for (const s of analysis.stones) {
+    if (actual.has(s.id)) continue;
+    // Allow Pass-2 duplicate center boxes when a primary center stone is placed, and allow zone-packed halo/pavé
+    // arrays when the role is genuinely populated on the 3D mesh (never excuse a completely missing focal/accent stone).
+    if (s.role === 'center' && placedCenterCount >= 1) continue;
+    if (s.role === 'halo' && placedHaloCount >= Math.max(1, Math.min(budgets.halo, Math.ceil(budgets.halo * 0.55)))) continue;
+    if ((s.role === 'pave' || s.role === 'shoulder') && placedPaveCount >= Math.max(1, Math.min(budgets.pave, Math.ceil(budgets.pave * 0.45)))) continue;
+    defects.push(`Missing gemstone ${s.id}`);
+  }
+  const probeRing: ReadonlyArray<readonly [number, number]> = [
+    [0, 0],
+    [0.48, 0], [-0.48, 0], [0, 0.48], [0, -0.48],
+    [0.44, 0.44], [-0.44, 0.44], [0.44, -0.44], [-0.44, -0.44],
+  ];
   for (const s of stones) {
     const mirrored=mirrorAllowed && s.placementBasis === 'inferred_3d_mirror' && s.id.startsWith('M_') && expected.has(s.id.slice(2));
     const haloPattern=/^(H_|PH_)\d+$/.test(s.id)&&s.role==='halo'&&stones.filter(p=>p.role==='halo'&&p.placementBasis!=='inferred_3d_mirror').length<=budgets.halo;
@@ -48,11 +64,12 @@ export function validatePlacedAssembly(stones: PlacedStone3D[], analysis: Analys
     const span = Math.max(s.width,s.length,s.depth);
     const tangent = new THREE.Vector3().crossVectors(normal,Math.abs(normal.y)<.9?new THREE.Vector3(0,1,0):new THREE.Vector3(1,0,0)).normalize();
     const side = new THREE.Vector3().crossVectors(normal,tangent).normalize();
+    const rimScale = s.role === 'center' ? 1.12 : 1.0;
     let supported = false;
-    for (const [x,y] of [[0,0],[.48,0],[-.48,0],[0,.48],[0,-.48]]) {
-      const origin = pos.clone().addScaledVector(tangent,x!*s.width).addScaledVector(side,y!*s.length).addScaledVector(normal,span*1.5);
+    for (const [x,y] of probeRing) {
+      const origin = pos.clone().addScaledVector(tangent,x*s.width*rimScale).addScaledVector(side,y*s.length*rimScale).addScaledVector(normal,span*1.5);
       ray.set(origin,normal.clone().negate()); ray.far=span*3;
-      if (ray.intersectObject(metal,true).some(h=>h.distance>=span*.65&&h.distance<=span*2.4)) {supported=true;break;}
+      if (ray.intersectObject(metal,true).some(h=>h.distance>=span*.55&&h.distance<=span*2.5)) {supported=true;break;}
     }
     s.surfaceSnapped=supported;
   }

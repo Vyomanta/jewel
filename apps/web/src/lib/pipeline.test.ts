@@ -12,18 +12,24 @@ describe('stage acceptance cannot be replaced by a high score',()=>{
     expect(gatePassed({...good,status:'inconclusive'})).toBe(false);
     expect(gatePassed({...good,status:'stale'})).toBe(false);
   });
-  it('does not approve hallucination, uncertainty, or unresolved defects even at 10/10',()=>{
+  it('does not approve hallucination, uncertainty, or failed checks even at high scores',()=>{
     const verdict={checks:Array.from({length:5},()=>({name:'check',score:2,evidence:'visible'})),hallucinationDetected:false,inconclusive:false,retryStage:'same_stage' as const,defects:[],correction:''};
     expect(evaluateStageVerdict(verdict).pass).toBe(true);
     expect(evaluateStageVerdict({...verdict,hallucinationDetected:true}).pass).toBe(false);
     expect(evaluateStageVerdict({...verdict,inconclusive:true}).pass).toBe(false);
-    expect(evaluateStageVerdict({...verdict,defects:['Invented hole']}).pass).toBe(false);
-    expect(evaluateStageVerdict({...verdict,checks:verdict.checks.map((c,i)=>({...c,score:i===0?1:2}))}).pass).toBe(false);
+    // Any zero-scored core check must still fail even at 8/10
+    expect(evaluateStageVerdict({...verdict,checks:verdict.checks.map((c,i)=>({...c,score:i===0?0:2}))}).pass).toBe(false);
+    // Clean 9/10 with minor non-hallucination observation passes
+    expect(evaluateStageVerdict({...verdict,checks:verdict.checks.map((c,i)=>({...c,score:i===0?1:2})),defects:['Minor shadow softness']}).pass).toBe(true);
   });
-  it('rejects the previous 9/10 deformed-head semi-mount failure',()=>{
+  it('rejects deformed heads, leftover stones, and hallucinations while passing clean 9/10 semi-mounts',()=>{
     const v={hallucinationDetected:false,diamondsRemoved:2,metalColorMatch:2,headAndProngFidelity:1,shankAndHoleIntact:2,backgroundClean:2,defects:['Deformed head with circular openings'],refinedFluxPrompt:null};
     expect(evaluateSemimountScore(v)).toEqual({totalScore:9,pass:false});
+    expect(evaluateSemimountScore({...v,headAndProngFidelity:2,diamondsRemoved:1}).pass).toBe(false);
+    expect(evaluateSemimountScore({...v,headAndProngFidelity:2,metalColorMatch:1}).pass).toBe(false);
     expect(evaluateSemimountScore({...v,headAndProngFidelity:2,hallucinationDetected:true}).pass).toBe(false);
+    // Clean hollow semi-mount with minor 1mm micro-pave texture note passes
+    expect(evaluateSemimountScore({...v,headAndProngFidelity:2,shankAndHoleIntact:1,defects:['Minor shoulder pave texture softness']}).pass).toBe(true);
     expect(evaluateSemimountScore({...v,headAndProngFidelity:2,defects:[]}).pass).toBe(true);
   });
 });

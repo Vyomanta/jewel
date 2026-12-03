@@ -166,6 +166,53 @@ class TestTrellis2Daemon(unittest.TestCase):
         self.assertEqual(count, 1)
         self.assertEqual(size_used, daemon.FAST_CHUNK_SIZE)
 
+    def test_complex_multi_stone_job_routes_attempt1_directly_to_base_flux(self) -> None:
+        source = io.BytesIO()
+        photo = daemon.Image.new("RGB", (64, 64), "white")
+        photo.save(source, "PNG")
+        stones = [{"id": f"G{i:03d}", "box": [200, 200, 400, 400], "contour": []} for i in range(12)]
+        job = {
+            "id": "job-complex",
+            "leaseId": "lease-complex",
+            "original": base64.b64encode(source.getvalue()),
+            "generateOpenSourceSemimount": True,
+            "stones": stones,
+        }
+        gpu = SimpleNamespace(total_memory=22 * 1024**3, name="mock L4")
+        torch = SimpleNamespace(cuda=SimpleNamespace(get_device_properties=lambda _: gpu))
+        pool = Mock(host_ram_gib=52.0)
+        models_called: list[str] = []
+
+        def fake_local(_pool, _photo, _job, _prompt, _seed, _cb, model_id=daemon.BASE_FLUX_MODEL):
+            models_called.append(model_id)
+            return photo, "local_base", 0.0
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(daemon, "Path", return_value=Path(tmp)), \
+             patch.dict("sys.modules", {"torch": torch}), patch.object(daemon, "post_api"), \
+             patch.object(daemon, "run_local_correction", side_effect=fake_local), \
+             patch.object(daemon, "run_flux_edit", return_value=(photo, "global", 0.0)), \
+             patch.object(daemon, "verify_candidate", return_value={"pass": False, "totalScore": 4, "defects": ["test stop"]}):
+            with self.assertRaisesRegex(RuntimeError, "test stop"):
+                daemon.process_job(pool, job)
+        self.assertGreaterEqual(len(models_called), 1)
+        self.assertEqual(models_called[0], daemon.BASE_FLUX_MODEL)
+
+    def test_local_flux_composite_resizes_mismatched_output_dimensions(self) -> None:
+        cutout = daemon.Image.new("RGBA", (100, 80))
+        cutout.paste((180, 105, 61, 255), (16, 20, 85, 70))
+        mask = daemon.Image.new("L", (200, 160))
+        mask.paste(255, (74, 74, 94, 94))
+        pool = Mock()
+        pool.cutout.return_value = cutout
+        from contextlib import nullcontext
+        torch = SimpleNamespace(Generator=Mock(), inference_mode=nullcontext, cuda=SimpleNamespace(synchronize=Mock()))
+        # Deliberately return a non-1024 size to prove the resize guard prevents ValueError in Image.composite
+        pool.get_flux.return_value = (Mock(return_value=SimpleNamespace(images=[daemon.Image.new("RGB", (512, 512), "green")])), "test", 0)
+        pool.is_flux_offloaded.return_value = True
+        with patch.dict("sys.modules", {"torch": torch}):
+            result, _, _ = daemon.run_flux_edit(pool, cutout, "Remove stones", "base", 1, lambda _: None, stone_mask=mask)
+        self.assertEqual(result.size, (1024, 1024))
+
 
 if __name__ == "__main__":
     unittest.main()

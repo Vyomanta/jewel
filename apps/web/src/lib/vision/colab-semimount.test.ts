@@ -12,6 +12,7 @@ vi.mock('../store', () => ({
   bridgeToken:async ()=>'test', getJob:async ()=>structuredClone(state.job), getSession:async ()=>state.session,
   jobs:async ()=>[structuredClone(state.job)], publicJob:(j:Job)=>({...j,leaseId:undefined}), locked:async (f:()=>Promise<unknown>)=>f(),
   saveJob:async (job:Job)=>{state.job=structuredClone(job);},
+  saveSession:async (session:LabSession)=>{state.session=structuredClone(session);},
   hash:(b:Buffer)=>createHash('sha256').update(b).digest('hex'),
   readSessionFile:async (_:string, name:string)=>state.files.get(name),
   hasSessionFile:async (_:string, name:string)=>state.files.has(name),
@@ -156,4 +157,37 @@ it('resumes only the ungenerated third image after the former native editor exha
   expect(r.status).toBe(202);
   expect(await (await post('claim',{semimountRecoveryVersion:1})).json()).toMatchObject({job:null});
   expect(await (await post('claim',{semimountRecoveryVersion:3})).json()).toMatchObject({job:{id,resumeSemimountAttempt:3,gates:{semimount:{score:4,inputHash:'second'}}}});
+});
+it('lets a jeweler manually approve a saved Step 3 proof and runs 3D with exact pixel verification',async ()=>{
+  const proof=await sharp({create:{width:24,height:24,channels:3,background:'#d9a77c'}}).png().toBuffer();
+  const sha256=digest(proof);
+  state.files.set(`semimount-proof-${id}-3.png`,proof);
+  state.job.status='failed';
+  state.job.error='Step 3 rejected all attempts: minor shoulder texture note';
+  state.job.gates={semimount:{stage:'semimount',attempt:3,maxAttempts:3,status:'failed',score:4,defects:['Minor shoulder texture'],inputHash:sha256,checkedAt:'now',proofUrl:`/api/assets/${sessionId}/semimount-proof-${id}-3.png`}};
+
+  const approved=await retry(new Request('http://localhost/retry',{method:'POST',body:JSON.stringify({stage:'approve_semimount'})}),{params:Promise.resolve({id})});
+  expect(approved.status,await approved.text()).toBe(202);
+  expect(state.job.status).toBe('queued');
+  expect(state.job.useSemimount).toBe(true);
+  expect(state.job.generateOpenSourceSemimount).toBe(false);
+  expect(state.job.semimountInputHash).toBe(sha256);
+  expect(state.job.gates?.semimount?.status).toBe('passed');
+  expect(state.job.gates?.semimount?.actionTaken).toContain('Manually approved by jeweler');
+  expect(state.session.semimountUrl).toContain(`semimount-${sha256.slice(0,16)}.png`);
+
+  const claim=await (await post('claim',{})).json();
+  expect(claim.job).toMatchObject({id,isSemimount:true,generateOpenSourceSemimount:false,original:proof.toString('base64')});
+
+  // Pillow-reencoded PNG (different bytes, identical pixels) passes without re-calling Gemini critic
+  const recoded=await sharp(proof).png({compressionLevel:1}).toBuffer();
+  const okRes=await post('verify_semimount',{leaseId:claim.job.leaseId,processed:recoded.toString('base64')});
+  expect(okRes.status).toBe(200);
+  expect(await okRes.json()).toMatchObject({ok:true,verdict:{pass:true}});
+  expect(state.critic).not.toHaveBeenCalled();
+
+  // Different pixel content is rejected with 409
+  const tampered=await sharp({create:{width:24,height:24,channels:3,background:'#112233'}}).png().toBuffer();
+  const badRes=await post('verify_semimount',{leaseId:claim.job.leaseId,processed:tampered.toString('base64')});
+  expect(badRes.status).toBe(409);
 });
