@@ -39,6 +39,23 @@ export function enclosedRegions({width,height,rgb}:Frame):Region[]{
   return regions;
 }
 
+// Bitmap labels keep the printed IDs legible on hosts without system fonts.
+function numberLabel(id:number){
+  const digits=['75557','26227','71747','71717','55711','74717','74757','71111','75757','75717'];
+  const rgb=Buffer.alloc(100*23*3,51),chars=String(id),left=50-Math.floor((chars.length*12-3)/2);
+  for(let i=0;i<chars.length;i++){
+    const glyph=digits[Number(chars[i])]!;
+    for(let y=0;y<5;y++)for(let x=0;x<3;x++){
+      if(!(Number(glyph[y])&(4>>x)))continue;
+      for(let dy=0;dy<3;dy++){
+        const start=((y*3+dy+4)*100+left+i*12+x*3)*3;
+        rgb.fill(255,start,start+9);
+      }
+    }
+  }
+  return rgb;
+}
+
 export async function closeupSheet(image:Buffer,frame:Frame,regions:Region[]){
   const cell=104,columns=6,rows=Math.ceil(regions.length/columns);
   const tiles=await Promise.all(regions.map(async(r,index)=>{
@@ -47,22 +64,28 @@ export async function closeupSheet(image:Buffer,frame:Frame,regions:Region[]){
     const crop=await sharp(image).extract({left,top,width:Math.min(frame.width,r.left+r.width+padding)-left,height:Math.min(frame.height,r.top+r.height+padding)-top})
       .resize(100,80,{fit:'contain',background:'#555'}).png().toBuffer();
     return [{input:crop,left:index%columns*cell,top:Math.floor(index/columns)*cell},
-      {input:Buffer.from(`<svg width="100" height="23"><text x="49" y="18" text-anchor="middle" fill="white" font-size="17">${r.id}</text></svg>`),left:index%columns*cell,top:Math.floor(index/columns)*cell+80}];
+      {input:numberLabel(r.id),raw:{width:100,height:23,channels:3 as const},left:index%columns*cell,top:Math.floor(index/columns)*cell+80}];
   }));
   return sharp({create:{width:columns*cell,height:rows*cell,channels:3,background:'#333'}}).composite(tiles.flat()).jpeg({quality:94}).toBuffer();
 }
 
 const IDs=z.object({stones:z.array(z.number().int()),emptySeats:z.array(z.number().int())});
 async function classify(sheet:Buffer,ids:number[]){
-  const models=visionModelCandidates(process.env.GEMINI_CRITIC_MODEL||process.env.GEMINI_FALLBACK_MODEL||process.env.GEMINI_MODEL||'gemini-3.5-flash',process.env.GEMINI_MODEL);
+  const primary=process.env.GEMINI_CRITIC_MODEL||process.env.GEMINI_FALLBACK_MODEL||process.env.GEMINI_MODEL||'gemini-3.5-flash';
+  const fallback=primary===process.env.GEMINI_FALLBACK_MODEL?process.env.GEMINI_MODEL:process.env.GEMINI_FALLBACK_MODEL;
+  const models=visionModelCandidates(primary,fallback);
   const ai=new GoogleGenAI({apiKey:process.env.GEMINI_API_KEY!,httpOptions:{timeout:35_000,retryOptions:{attempts:1}}});
   return requestVision(async attempt=>{
     const model=models[attempt]!;
     const response=await ai.models.generateContent({model,contents:[{role:'user',parts:[
       {text:'Each numbered macro crop comes from one generated jewelry semi-mount. Classify ONLY the central bounded region in each crop. stones = IDs with visibly faceted residual diamond/crystal, including angular slivers with actual facets. emptySeats = IDs of already empty SMALL drilled seats with a visible metal rim and an unobstructed opening, suitable as visual references. Omit smooth flat metal, engraved texture, specular highlights, uncertain or cropped features, large gaps and background. No extrapolation or count targets. Return two disjoint arrays of the printed integers.'},
       {inlineData:{mimeType:'image/jpeg',data:sheet.toString('base64')}}]}],config:{responseMimeType:'application/json',responseJsonSchema:{type:'object',properties:{stones:{type:'array',items:{type:'integer'}},emptySeats:{type:'array',items:{type:'integer'}}},required:['stones','emptySeats']},temperature:0,maxOutputTokens:2048}});
-    const result=IDs.parse(JSON.parse(response.text??''));
-    if([...result.stones,...result.emptySeats].some(id=>!ids.includes(id))||result.stones.some(id=>result.emptySeats.includes(id)))throw new Error('Ambiguous IDs in the close-up inspection.');
+    let value:unknown;
+    try{value=JSON.parse(response.text||'null');}catch{throw Object.assign(new Error('Truncated close-up classification.'),{status:502});}
+    const parsed=IDs.safeParse(value);
+    if(!parsed.success)throw Object.assign(new Error('Incomplete close-up classification.'),{status:502});
+    const result=parsed.data;
+    if([...result.stones,...result.emptySeats].some(id=>!ids.includes(id))||result.stones.some(id=>result.emptySeats.includes(id)))throw Object.assign(new Error('Ambiguous IDs in the close-up inspection.'),{status:502});
     return {...result,model,tokens:response.usageMetadata?.totalTokenCount??null};
   },undefined,{hasFallbackModel:models.length>1,maxAttempts:Math.min(2,models.length)});
 }

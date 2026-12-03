@@ -29,6 +29,7 @@ export async function repairResidualStones(id:string){
        session.analysisRevision!==job.analysisRevision)throw new HttpError('This inspection was superseded.',409);
     return latest;
   };
+  let operation='read the saved metal image';
   try{
     const prev=JSON.parse((await readSessionFile(sid,`gate1-verify-${id}-3.json`)).toString()) as SemimountVerificationResult;
     if(prev.diamondsRemoved!==1||prev.metalColorMatch!==2||Math.min(prev.shankAndHoleIntact,prev.headAndProngFidelity)<1)
@@ -37,16 +38,19 @@ export async function repairResidualStones(id:string){
     if(hash(image)!==source.inputHash)throw new HttpError('Saved conditioning evidence has changed.',409);
     const frame=await readFrame(image),regions=enclosedRegions(frame);
     if(!regions.length||regions.length>240)throw new HttpError('Small seat interiors could not be isolated reliably. Review the saved proof.',422);
+    operation='classify the magnified crops';
     const classified=await inspectRegions(image,frame,regions);
     const {output,edits}=transferSeatInteriors(frame,regions,classified.flatMap(r=>r.stones),classified.flatMap(r=>r.emptySeats));
     const record={sourceHash:source.inputHash,method:'Inferred preview using visible seat interiors on the same generated image',
       regions:regions.map(({pixels,...box})=>({...box,area:pixels.length})),classified,edits};
+    operation='save the crop inspection';
     await writeSessionFile(sid,reportName,JSON.stringify(record),'application/json');
     if(!edits.length)throw new HttpError('No confidently identified residual and usable empty-seat reference were found together.',422);
     const candidate=await sharp(output,{raw:{width:frame.width,height:frame.height,channels:3}}).png().toBuffer();
     await writeSessionFile(sid,proof,candidate,'image/png');
     const session=await getSession(sid);
     const original=await primaryEvidence(session,await readSessionFile(sid,'reference.png'));
+    operation='verify the repaired image';
     const whole=await verifySemimountImage(original,candidate,'Targeted edit of residual facets, preserving the metal outside the selected seat interiors.',session.analysis?.category);
     const closeups=whole.pass ? await inspectRegions(candidate,frame,regions) : [];
     const remaining=closeups.flatMap(r=>r.stones);
@@ -71,7 +75,9 @@ export async function repairResidualStones(id:string){
   }catch(error){
     const latest=await current();
     const terminal=error instanceof HttpError&&error.status===422;
-    const message=terminal?error.message:'The close-up inspection could not finish. The saved image is available for another check.';
+    const reason=error instanceof Error ? error.message.replace(/https?:\/\/\S+|AIza[\w-]+|(?:key|token)=\S+/gi,'[redacted]').slice(0,260) : 'unknown error';
+    const message=terminal?error.message:`Could not ${operation}: ${reason}`;
+    console.warn('Residual repair stopped',id,operation,reason);
     latest.residualRepair={...job.residualRepair!,status:terminal?'failed':'inconclusive',message};
     await saveJob(latest);
     if(!terminal)throw new HttpError(message,503);
