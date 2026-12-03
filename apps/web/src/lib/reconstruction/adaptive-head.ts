@@ -235,6 +235,7 @@ export function buildAdaptiveHeadGroup(config: AdaptiveHeadConfig): THREE.Group 
   const gemMesh = new THREE.Mesh(gemGeo, gemMat);
   gemMesh.name = `Adaptive center gemstone (${config.cut})`;
   gemMesh.userData.exportMaterial = exportMat;
+  gemMesh.userData.cut=config.cut;gemMesh.userData.stoneRole='center';gemMesh.userData.auditColor=config.stoneColor;
   if (gemMat instanceof THREE.ShaderMaterial) {
     bindDiamondTracerRenderHook(gemMesh, gemMat);
   }

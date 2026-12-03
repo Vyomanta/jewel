@@ -210,7 +210,7 @@ def inspect_glb_mesh(glb_path: Path) -> dict[str, Any]:
     import trimesh
 
     loaded = trimesh.load(str(glb_path), force="scene")
-    geometries = list(loaded.geometry.values()) if isinstance(loaded, trimesh.Scene) else [loaded]
+    geometries = [loaded.to_geometry() if hasattr(loaded, "to_geometry") else trimesh.util.concatenate(tuple(loaded.dump()))] if isinstance(loaded, trimesh.Scene) else [loaded]
     if not geometries:
         raise ValueError("GLB reload produced no geometry")
 
@@ -243,6 +243,39 @@ def inspect_glb_mesh(glb_path: Path) -> dict[str, Any]:
     }
 
 
+def _has_projected_bore(geometries, plane_u, plane_v, resolution=160):
+    """Find an enclosed central opening in actual triangle silhouettes.
+
+    Vertex density is not bore occupancy: dense crown/prong vertices can project
+    into the core of an otherwise open ring. Keep that ratio as telemetry only.
+    """
+    from PIL import ImageDraw
+    projections = [np.column_stack((np.asarray(g.vertices) @ plane_u, np.asarray(g.vertices) @ plane_v)) for g in geometries]
+    joined = np.vstack(projections)
+    lo, hi = joined.min(axis=0), joined.max(axis=0)
+    span = np.maximum(hi-lo, 1e-8)
+    image = Image.new("L", (resolution,resolution), 0)
+    draw = ImageDraw.Draw(image)
+    for g, projection in zip(geometries, projections):
+        pixels = (projection-lo)/span*(resolution-5)+2
+        for face in np.asarray(g.faces):
+            draw.polygon([tuple(p) for p in pixels[face]], fill=255)
+    occupied = np.asarray(image) > 0
+    visited = occupied.copy()
+    regions = []
+    for y in range(resolution):
+        for x in range(resolution):
+            if visited[y,x]: continue
+            stack=[(x,y)];visited[y,x]=True;area=0;sx=sy=0;border=False
+            while stack:
+                px,py=stack.pop();area+=1;sx+=px;sy+=py
+                border |= px==0 or py==0 or px==resolution-1 or py==resolution-1
+                for nx,ny in ((px-1,py),(px+1,py),(px,py-1),(px,py+1)):
+                    if 0<=nx<resolution and 0<=ny<resolution and not visited[ny,nx]:visited[ny,nx]=True;stack.append((nx,ny))
+            if not border:regions.append((area,sx/area,sy/area))
+    return any(area>resolution*resolution*.025 and abs(cx/resolution-.5)<.36 and abs(cy/resolution-.5)<.36 for area,cx,cy in regions)
+
+
 def validate_jewelry_mesh_integrity(
     glb_path: Path,
     min_faces: int = 2000,
@@ -262,7 +295,7 @@ def validate_jewelry_mesh_integrity(
 
     stats = inspect_glb_mesh(glb_path)
     loaded = trimesh.load(str(glb_path), force="scene")
-    geometries = list(loaded.geometry.values()) if isinstance(loaded, trimesh.Scene) else [loaded]
+    geometries = [loaded.to_geometry() if hasattr(loaded, "to_geometry") else trimesh.util.concatenate(tuple(loaded.dump()))] if isinstance(loaded, trimesh.Scene) else [loaded]
     all_verts = np.vstack([np.asarray(g.vertices, dtype=np.float64) for g in geometries if len(g.vertices) > 0])
 
     cat = (category or "ring").lower()
@@ -280,9 +313,10 @@ def validate_jewelry_mesh_integrity(
 
     is_ring = cat == "ring"
     is_open_ring = is_ring and shank in ("open", "bypass")
-    is_closed_bangle = cat == "bangle" or (cat == "bracelet" and sub in ("hinged_bangle", "cuff"))
-    needs_bore_check = is_ring or is_closed_bangle
-    needs_closed_hoop = (is_ring and not is_open_ring) or (cat == "bangle" and sub != "cuff")
+    is_cuff = sub in ("cuff", "open_cuff") or shank in ("open", "bypass")
+    is_closed_bangle = (cat == "bangle" or (cat == "bracelet" and sub == "hinged_bangle")) and not is_cuff
+    needs_bore_check = (is_ring and not is_open_ring) or is_closed_bangle
+    needs_closed_hoop = (is_ring and not is_open_ring) or (cat == "bangle" and not is_cuff)
 
     core_ratio = 0.0
     has_open_finger_hole = True
@@ -304,7 +338,7 @@ def validate_jewelry_mesh_integrity(
         dv = proj_v - cv
         core_dist = np.hypot(du, dv)
         core_ratio = float(np.mean(core_dist < (radius_est * 0.34))) if radius_est > 1e-5 else 1.0
-        has_open_finger_hole = bool(core_ratio < 0.015)
+        has_open_finger_hole = _has_projected_bore(geometries, plane_u, plane_v)
 
         if needs_closed_hoop:
             ring_mask = core_dist >= (radius_est * 0.30)
@@ -315,7 +349,8 @@ def validate_jewelry_mesh_integrity(
             hoop_coverage = float(np.mean(counts > 0))
             closed_hoop_ok = bool(hoop_coverage >= 0.95)
 
-    single_component = bool(stats["components"] == 1)
+    articulated = (cat == "bracelet" and sub in ("tennis", "link_bracelet", "charm_bracelet")) or (cat == "earring" and any(kind in sub for kind in ("drop", "chandelier", "dangle"))) or cat == "necklace"
+    single_component = bool(stats["components"] == 1 or articulated)
     defects: list[str] = []
     if not single_component:
         defects.append(f"Mesh split into {stats['components']} major components (expected 1 intact {cat}).")
@@ -333,7 +368,9 @@ def validate_jewelry_mesh_integrity(
         "checks": {
             "category": cat,
             "subType": sub,
-            "singleComponent": single_component,
+            "singleComponent": stats["components"] == 1,
+            "componentStructureOk": single_component,
+            "expectedTopology": "articulated components checked visually" if articulated else "one intact metal component",
             "hasOpenFingerHole": has_open_finger_hole,
             "closedHoopOk": closed_hoop_ok,
             "hoopCoverage": round(hoop_coverage, 3),
@@ -347,3 +384,49 @@ def validate_jewelry_mesh_integrity(
 
 # Backward-compatible alias
 validate_ring_mesh_integrity = validate_jewelry_mesh_integrity
+
+
+def render_metal_contact_sheet(glb_path: Path, output_path: Path, size: int = 420) -> Path:
+    """Dependency-light, actual triangle inspection renders; never synthesizes geometry.
+
+    CPU painter rasterization keeps this usable on Colab without EGL/OpenGL installs.
+    Neutral shading deliberately separates topology/silhouette inspection from PBR polish.
+    """
+    import trimesh
+    from PIL import ImageDraw
+    scene = trimesh.load(str(glb_path), force="scene")
+    mesh = scene.to_geometry() if hasattr(scene, "to_geometry") else trimesh.util.concatenate(tuple(scene.dump()))
+    vertices = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    if not len(vertices) or not len(faces) or not np.isfinite(vertices).all():
+        raise ValueError("Cannot render invalid metal geometry")
+    vertices = vertices - (vertices.max(axis=0) + vertices.min(axis=0)) / 2
+    scale = max(float(np.ptp(vertices, axis=0).max()), 1e-6)
+    vertices /= scale
+    sheet = Image.new("RGB", (size * 2, size * 2), "#eeeeee")
+    views = [("Front", (0, 0, 1)), ("Side", (1, 0, 0)), ("Top", (0, 1, 0)), ("Three-quarter", (1, 0.8, 1))]
+    for i, (label, direction) in enumerate(views):
+        forward = np.asarray(direction, dtype=float)
+        forward /= np.linalg.norm(forward)
+        up = np.array([0., 1., 0.]) if abs(forward[1]) < .95 else np.array([0., 0., -1.])
+        right = np.cross(up, forward); right /= np.linalg.norm(right)
+        up = np.cross(forward, right)
+        projected = np.column_stack((vertices @ right, vertices @ up, vertices @ forward))
+        tris = projected[faces]
+        normals = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+        lengths = np.linalg.norm(normals, axis=1)
+        normals /= np.maximum(lengths[:, None], 1e-12)
+        light = np.array([-.25, .5, 1.]); light /= np.linalg.norm(light)
+        shades = np.clip(.35 + .65 * np.abs(normals @ light), 0, 1)
+        tile = Image.new("RGB", (size, size), "#eeeeee")
+        draw = ImageDraw.Draw(tile)
+        xy = tris[:, :, :2] * (size * .73)
+        xy[:, :, 0] += size / 2
+        xy[:, :, 1] = size / 2 - xy[:, :, 1]
+        for j in np.argsort(tris[:, :, 2].mean(axis=1)):
+            value = int(65 + 150 * shades[j])
+            draw.polygon([tuple(v) for v in xy[j]], fill=(value, value, value))
+        draw.text((12, 12), label + " - actual mesh", fill="#111111")
+        sheet.paste(tile, ((i % 2) * size, (i // 2) * size))
+    sheet.save(output_path)
+    return output_path

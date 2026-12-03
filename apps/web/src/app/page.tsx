@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import type { Job, LabSession, Mode, Stone } from '@/lib/lab-schema';
 import { stonePolygon } from '@/lib/lab-schema';
+import PipelineVerification from '@/components/PipelineVerification';
 import StoneReview from '@/components/StoneReview';
 import SemimountStep from '@/components/SemimountStep';
 import VendorHandoff from '@/components/VendorHandoff';
@@ -109,6 +110,7 @@ export default function Page() {
   const [inset, setInset] = useState(0.08);
   const [reviewed, setReviewed] = useState(false);
   const [autoBuildOnUpload, setAutoBuildOnUpload] = useState(true);
+  const [showcaseOpen,setShowcaseOpen]=useState(false);
 
   const colabNotebookUrl =
     process.env.NEXT_PUBLIC_COLAB_NOTEBOOK_URL ||
@@ -463,9 +465,9 @@ export default function Page() {
           </div>
         </div>
 
-        <details className="showcase-toggle">
+        <details className="showcase-toggle" onToggle={e=>setShowcaseOpen(e.currentTarget.open)}>
           <summary>Preloaded 3-Stone Hollow Semi-Mount Showcase (Interactive 3D)</summary>
-          <SemimountShowcase />
+          {showcaseOpen&&<SemimountShowcase />}
         </details>
 
         <div className="studio-stepper" role="tablist" aria-label="Jewelry creation workflow">
@@ -487,6 +489,7 @@ export default function Page() {
           ))}
         </div>
 
+        <PipelineVerification session={session} jobId={job?.id}/>
         <div className="workspace">
           <aside className="sidebar">
             <section className="panel upload-panel">
@@ -936,14 +939,14 @@ export default function Page() {
                       </>
                     ) : shouldUseRepeatingUnitBuilder(analysis) ? (
                       <RepeatingJewelryStudio session={session} />
-                    ) : (
+                    ) : analysis.category==='ring' ? (
                       <ParametricRingStudio
                         session={session}
                         ringSizeUs={ringSizeUs}
                         targetMetal={targetMetal}
                         onRingSizeChange={setRingSizeUs}
                       />
-                    )}
+                    ) : (<p className="notice">Use the verified neural studio for this category. A procedural ring is never substituted for your jewelry.</p>)}
                   </>
                 )}
 

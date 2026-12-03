@@ -24,7 +24,7 @@ export async function POST(request:Request,ctx:{params:Promise<{id:string}>}){tr
     if(extracted['processed.png'])await sharp(extracted['processed.png'],{limitInputPixels:2_000_000}).png().toFile(path.join(sessionDir(session.id),`processed-${id}.png`));
     const report={...result.report,jobId:id,analysisRevision:job.analysisRevision,modelSha256:result.modelSha256,transfer:'explicit Colab result-bundle import'};
     await writeFile(path.join(sessionDir(session.id),`report-${id}.json`),JSON.stringify(report,null,2));
-    job.status='completed';job.modelUrl=assetUrl(session.id,name);job.report=report;job.finishedAt=new Date().toISOString();job.stage='Fresh mesh imported — inspect geometry';await saveJob(job);
+    job.status='failed';job.error='Imported legacy mesh preserved, but stage verification is missing. Re-run with the current verified Colab worker before assembly or CAD export.';job.modelUrl=assetUrl(session.id,name);job.report=report;job.finishedAt=new Date().toISOString();job.stage='Legacy mesh preserved — verification required';await saveJob(job);
     return Response.json(publicJob(job));
   });
 }catch(e){return failure(e);}}

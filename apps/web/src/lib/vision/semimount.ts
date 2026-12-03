@@ -1,9 +1,10 @@
+import {primaryEvidence} from './primary-evidence';
 import { GoogleGenAI } from '@google/genai';
 import sharp from 'sharp';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Analysis, LabSession } from '../lab-schema';
-import { assetUrl, hash, sessionDir } from '../store';
+import { assetUrl, hash, readSessionFile, writeSessionFile } from '../store';
 
 export const DEFAULT_SEMIMOUNT_MODEL = 'gemini-nano-banana-2.1';
 
@@ -23,11 +24,19 @@ export function buildSemimountPrompt(analysis?: Analysis, userHint?: string): st
     : 'original';
   const prongs = analysis?.ring.prongCount ? `${analysis.ring.prongCount} prongs` : 'all prongs';
 
+  const category=analysis?.category??'jewelry';
+  const structure=category==='ring'
+    ? `Preserve the exact ${shank} shank, shoulders, open finger bore, gallery and ${prongs}.`
+    :category==='earring'
+      ? 'Preserve the exact stud, hoop or drop silhouette, every tier, post, hook, hinge, connecting jump ring and visible backing; isolate the primary earring when the source shows a pair.'
+      :category==='bracelet'||category==='bangle'
+        ? 'Preserve the exact wrist curve, intentionally open cuff gap or closed bangle, individual articulated links, clasp and hinge, including every repeating setting.'
+        : 'Preserve the exact visible body silhouette, connectors, frame and hardware.';
   const parts = [
-    `Edit this jewelry ring photograph into a clean, empty polished precious-metal semi-mount setting, keeping the exact same camera angle, ring orientation, inner finger opening, and original metal color and two-tone finish.`,
-    `Remove all ${stoneCount > 0 ? stoneCount : ''} gemstones and diamonds${cuts ? ` (${cuts})` : ''}, revealing clean hollow empty metal seats, open ${setting} baskets, gallery openings, and delicate thin scalloped pavé prongs where the stones sat.`,
-    `Preserve the exact ${shank} shank thinness, shoulders, under-gallery, ${prongs}, halo rims, and bezel edges completely intact in their original polished metal tone.`,
-    `Present the empty metal ring cleanly isolated on a bright, pure solid white studio background with soft, even macro jewelry photography lighting.`,
+    `Edit this ${category} photograph into a clean empty polished precious-metal semi-mount, keeping the exact camera angle, orientation, proportions, original metal colors and two-tone regions.`,
+    `Remove all ${stoneCount||''} gemstones and diamonds${cuts?` (${cuts})`:''}, revealing hollow empty ${setting} baskets and delicate drilled seats where the stones sat.`,
+    structure,
+    'Keep delicate prongs, halo rims, bezel walls, supporting rails and links intact at their original thickness. Present the same empty jewelry on a bright pure white studio background with even macro lighting.',
   ];
 
   if (userHint && userHint.trim().length > 0) {
@@ -92,8 +101,7 @@ export async function generateSemimountImage(
   const primaryModel = process.env.GEMINI_IMAGE_MODEL?.trim() || DEFAULT_SEMIMOUNT_MODEL;
   const fallbackModel = process.env.GEMINI_IMAGE_FALLBACK_MODEL?.trim() || 'gemini-2.5-flash-image';
 
-  const dir = sessionDir(session.id);
-  const referencePng = await readFile(path.join(dir, 'reference.png'));
+  const referencePng = await primaryEvidence(session,await readSessionFile(session.id, 'reference.png'));
   const inputPng = await sharp(referencePng)
     .resize(1024, 1024, { fit: 'inside', withoutEnlargement: true })
     .png()
@@ -167,10 +175,10 @@ export async function generateSemimountImage(
 
   const semimountRevision = hash(cleanPng).slice(0, 16);
   const filename = `semimount-${semimountRevision}.png`;
-  await writeFile(path.join(dir, filename), cleanPng);
-  await writeFile(path.join(dir, 'semimount.png'), cleanPng);
-  await writeFile(
-    path.join(dir, 'semimount-meta.json'),
+  await writeSessionFile(session.id, filename, cleanPng, 'image/png');
+  await writeSessionFile(session.id, 'semimount.png', cleanPng, 'image/png');
+  await writeSessionFile(
+    session.id, 'semimount-meta.json',
     JSON.stringify(
       {
         model: usedModel,

@@ -92,6 +92,25 @@ class TestTrellis2Conditioning(unittest.TestCase):
             self.assertFalse(res_bad["pass"])
             self.assertFalse(res_bad["checks"]["hasOpenFingerHole"])
 
+    def test_articulated_parts_are_not_forced_into_one_fused_component(self):
+        import tempfile
+        from pathlib import Path
+        import trimesh
+        from trellis2_conditioning import validate_jewelry_mesh_integrity, render_metal_contact_sheet
+        with tempfile.TemporaryDirectory() as tmp:
+            a = trimesh.creation.icosphere(subdivisions=3, radius=.15)
+            b = a.copy(); b.apply_translation([.4, 0, 0])
+            path = Path(tmp) / "links.glb"
+            trimesh.util.concatenate([a,b]).export(path)
+            linked = validate_jewelry_mesh_integrity(path, category="bracelet", sub_type="tennis")
+            self.assertTrue(linked["checks"]["componentStructureOk"])
+            self.assertFalse(linked["checks"]["singleComponent"])
+            ring = validate_jewelry_mesh_integrity(path, category="ring")
+            self.assertFalse(ring["pass"])
+            output = render_metal_contact_sheet(path, Path(tmp)/"proof.png", size=120)
+            with Image.open(output) as proof:
+                self.assertEqual(proof.size, (240,240))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { GateRecord, PipelineGates } from './pipeline';
 
 const coordinate = z.number().min(0).max(1000);
 export const BoxSchema = z.tuple([coordinate, coordinate, coordinate, coordinate]);
@@ -152,6 +153,10 @@ export type ProxyParams = {
   mounts?: ProxyMount[] | undefined; omittedStoneIds?: string[] | undefined;
 };
 export type Job = {
+  gates?: PipelineGates;
+  assemblyEditRevision?: string;
+  verifiedAssemblyHash?: string;
+  recoveryCount?: number;
   id: string; sessionId: string; analysisRevision: string;
   category?: Analysis['category'];
   subType?: string;
@@ -169,6 +174,7 @@ export type Job = {
   cadPackageUrl?: string; cadReport?: Record<string, unknown>;
 };
 export type LabSession = {
+  analysisGate?: GateRecord | undefined;
   id: string; createdAt: string; imageUrl: string; originalUrl: string;
   width: number; height: number; sha256: string; referenceDiameter: number | null;
   ringSizeUs?: number | null; targetDimensionMm?: number | null; targetMetal?: string | null;
@@ -177,7 +183,7 @@ export type LabSession = {
   fluxSemimountPrompt?: string; fluxSemimountPromptModel?: string;
   diagrams?: { name: string; url: string; detail: string }[];
   views?: { name: string; url: string }[]; proxyRevision?: string; proxyParams?: ProxyParams;
-  proxyUrl?: string; wireframeUrl?: string; analysisStatus?: 'processing' | 'failed' | 'completed'; analysisError?: string;
+  proxyUrl?: string; wireframeUrl?: string; analysisStartedAt?: string; analysisStatus?: 'processing' | 'failed' | 'completed'; analysisError?: string;
 };
 export const SessionId = z.string().uuid();
 

@@ -62,17 +62,19 @@ describe('Vision-to-FLUX.2 semi-mount prompt generator', () => {
 
   it('scores semi-mount verification strictly (requires >=8/10 and 100% diamonds removed)', () => {
     const passRes = evaluateSemimountScore({
+      hallucinationDetected: false,
       diamondsRemoved: 2,
       metalColorMatch: 2,
       headAndProngFidelity: 2,
-      shankAndHoleIntact: 1,
+      shankAndHoleIntact: 2,
       backgroundClean: 2,
       defects: [],
       refinedFluxPrompt: null,
     });
-    expect(passRes).toEqual({ totalScore: 9, pass: true });
+    expect(passRes).toEqual({ totalScore: 10, pass: true });
 
     const failDiamonds = evaluateSemimountScore({
+      hallucinationDetected: false,
       diamondsRemoved: 1,
       metalColorMatch: 2,
       headAndProngFidelity: 2,

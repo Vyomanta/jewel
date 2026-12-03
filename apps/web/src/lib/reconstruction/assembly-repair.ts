@@ -124,9 +124,12 @@ export function applyRepairDirectivesToPlacement(
       }
     } else if (stone.role === 'halo' || stone.role === 'pave' || stone.role === 'accent') {
       if (Math.abs(directives.meleeScaleFactor - 1) >= 0.01) {
-        stone.width *= directives.meleeScaleFactor;
-        stone.length *= directives.meleeScaleFactor;
-        stone.depth *= directives.meleeScaleFactor;
+        const base=baseById.get(stone.id)??stone;
+        const target=clamp(stone.width*directives.meleeScaleFactor,base.width*.75,base.width*1.30);
+        const effective=target/Math.max(stone.width,1e-8);
+        stone.width *= effective;
+        stone.length *= effective;
+        stone.depth *= effective;
       }
       if (Math.abs(directives.meleeEmbedOffsetFactor) >= 0.01) {
         const shift = stone.depth * directives.meleeEmbedOffsetFactor;

@@ -61,7 +61,7 @@ function extractUsage(
   };
 }
 
-export async function analyze(session: LabSession) {
+export async function analyze(session: LabSession, auditAttempt = 1, auditFeedback = ''): Promise<{ analysis: Analysis; analysisRevision: string; analysisModel: string; analysisGate: import('./pipeline').GateRecord }> {
   if (!process.env.GEMINI_API_KEY) throw new Error('Add GEMINI_API_KEY to the server environment first.');
   const primaryModel = process.env.GEMINI_MODEL;
   if (!primaryModel) throw new Error('Choose GEMINI_MODEL in the server environment.');
@@ -88,7 +88,7 @@ export async function analyze(session: LabSession) {
       model = attempt > 0 && hasFallbackModel ? fallbackModel : activeModel;
       return ai.models.generateContent({
         model,
-        contents: [{ role: 'user', parts: [{ text: buildUniversalJewelryPrompt(session.targetDimensionMm ?? session.referenceDiameter) }, { inlineData: { mimeType: 'image/jpeg', data: pass1Jpeg.toString('base64') } }] }],
+            contents: [{ role: 'user', parts: [{ text: buildUniversalJewelryPrompt(session.targetDimensionMm ?? session.referenceDiameter) + (auditFeedback ? `\nINDEPENDENT AUDIT CORRECTIONS: ${auditFeedback}\nReinspect the original and repair supported errors.` : '') }, { inlineData: { mimeType: 'image/jpeg', data: pass1Jpeg.toString('base64') } }] }],
         config: {
           responseMimeType: 'application/json',
           responseJsonSchema: compatibleSchema(z.toJSONSchema(AnalysisSchema)),
@@ -451,6 +451,31 @@ function sanitizeRawAnalysis(raw: unknown): unknown {
   }
 
   const revision = hash(JSON.stringify(analysis));
+  const { analysisOverlay, verifyAnalysis } = await import('./vision/stage-verify');
+  const overlay = await analysisOverlay(image, analysis);
+  const proofName = `analysis-overlay-${auditAttempt}.png`;
+  await writeSessionFile(session.id, proofName, overlay, 'image/png');
+  await writeSessionFile(session.id, `analysis-attempt-${auditAttempt}.json`, JSON.stringify({ analysis, usage: usageLog }, null, 2), 'application/json');
+  const progressStore=await import('./store');
+  await progressStore.saveSession({...await progressStore.getSession(session.id),analysisGate:{stage:'analysis',status:'checking',attempt:auditAttempt,maxAttempts:3,score:null,defects:[],inputHash:revision,checkedAt:new Date().toISOString(),proofUrl:`/api/assets/${session.id}/${proofName}`}});
+  let verdict:Awaited<ReturnType<typeof verifyAnalysis>>;
+  try{verdict=await verifyAnalysis(image, overlay, analysis);}catch(error){
+    const pending=await progressStore.getSession(session.id);
+    if(pending.analysisGate){pending.analysisGate.status='inconclusive';pending.analysisGate.defects=[(error as Error).message];await progressStore.saveSession(pending);}throw error;
+  }
+  const analysisGate: import('./pipeline').GateRecord = {
+    stage: 'analysis', status: verdict.pass ? 'passed' : verdict.inconclusive ? 'inconclusive' : 'failed',
+    attempt: auditAttempt, maxAttempts: 3, score: verdict.totalScore, defects: verdict.defects,
+    inputHash: revision, checkedAt: new Date().toISOString(), proofUrl: `/api/assets/${session.id}/${proofName}`,
+    actionTaken: verdict.correction,
+  };
+  await writeSessionFile(session.id, `analysis-verify-${auditAttempt}.json`, JSON.stringify({ ...verdict, gate: analysisGate }, null, 2), 'application/json');
+  const storage = await import('./store');
+  await storage.saveSession({ ...await storage.getSession(session.id), analysisGate });
+  if (!verdict.pass) {
+    if (auditAttempt < 3 && !verdict.inconclusive) return analyze(session, auditAttempt + 1, `${verdict.defects.join('; ')} ${verdict.correction}`);
+    throw new Error(`Analysis verification ${verdict.inconclusive ? 'needs more image evidence' : 'failed after three attempts'}: ${verdict.defects.join('; ') || verdict.correction}`);
+  }
   await writeSessionFile(session.id, 'analysis.json', JSON.stringify(analysis, null, 2), 'application/json');
   await writeSessionFile(session.id, 'vision-usage.json', JSON.stringify({ recordedAt: new Date().toISOString(), calls: usageLog }, null, 2), 'application/json');
 
@@ -497,5 +522,5 @@ function sanitizeRawAnalysis(raw: unknown): unknown {
     await writeSessionFile(session.id, 'blueprint.json', JSON.stringify(blueprint, null, 2), 'application/json');
   }
 
-  return { analysis, analysisRevision: revision, analysisModel: model };
+  return { analysis, analysisRevision: revision, analysisModel: model, analysisGate };
 }

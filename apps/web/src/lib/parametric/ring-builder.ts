@@ -78,6 +78,7 @@ function makeGemMesh(
     stoneRole: role,
     cut,
     exportMaterial: exportMat,
+    auditColor: colorHex,
     physicalScaleKnown: true,
     units: 'mm',
   };

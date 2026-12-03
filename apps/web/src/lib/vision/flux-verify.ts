@@ -5,6 +5,7 @@ import { requestVision } from '../vision-request';
 import { sanitizeFluxPrompt } from './flux-prompt';
 
 export const SemimountVerificationSchema = z.object({
+  hallucinationDetected: z.boolean(),
   diamondsRemoved: z.number().int().min(0).max(2),
   metalColorMatch: z.number().int().min(0).max(2),
   headAndProngFidelity: z.number().int().min(0).max(2),
@@ -27,13 +28,14 @@ export type SemimountVerificationResult = SemimountVerificationRaw & {
 };
 
 export function evaluateSemimountScore(raw: SemimountVerificationRaw): { totalScore: number; pass: boolean } {
-  const totalScore =
+  let totalScore =
     raw.diamondsRemoved +
     raw.metalColorMatch +
     raw.headAndProngFidelity +
     raw.shankAndHoleIntact +
     raw.backgroundClean;
-  const pass = totalScore >= 8 && raw.diamondsRemoved === 2 && raw.headAndProngFidelity >= 1 && raw.metalColorMatch >= 1;
+  if (raw.hallucinationDetected) totalScore = Math.min(4, totalScore);
+  const pass = totalScore >= 9 && raw.diamondsRemoved === 2 && raw.headAndProngFidelity === 2 && raw.shankAndHoleIntact === 2 && raw.metalColorMatch === 2 && !raw.hallucinationDetected && raw.defects.length === 0;
   return { totalScore, pass };
 }
 
@@ -64,7 +66,7 @@ export async function verifySemimountImage(
   if (!process.env.GEMINI_API_KEY) {
     throw new Error('GEMINI_API_KEY is required for semi-mount visual verification.');
   }
-  const primaryModel = process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash';
+  const primaryModel = process.env.GEMINI_CRITIC_MODEL?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash';
   const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim() || '';
   const hasFallbackModel = Boolean(fallbackModel && fallbackModel !== primaryModel);
 
@@ -102,7 +104,8 @@ export async function verifySemimountImage(
     criterion4,
     '5. backgroundClean (0..2): 2 = pure solid white studio background; 1 = faint grey shadow; 0 = original cluttered background still present.',
     'List any concrete defects in `defects`.',
-    'If total score < 9, write a surgical, positive natural-language `refinedFluxPrompt` (85–150 words, zero negative words like "no/not/never", never "unfinished casting") that fixes the exact defect(s) observed while preserving everything that already worked. If total score >= 9, set `refinedFluxPrompt` to null.',
+    'Set hallucinationDetected=true for invented/domed heads replacing prongs, invented perforations, erased/added links, changed silhouette, thickened bands, missing hardware, or residual gemstones. Critical design changes ALWAYS fail. Describe unobservable required structure as uncertain rather than assuming it is correct.',
+    'If any critical criterion (diamondsRemoved, metalColorMatch, headAndProngFidelity, shankAndHoleIntact) is below 2, hallucinationDetected is true, defects are nonempty, or total score < 9, write a surgical, positive natural-language `refinedFluxPrompt` (85–150 words, zero negative words like "no/not/never", never "unfinished casting") that fixes the exact defect(s) observed while preserving everything that already worked. Only when every critical criterion is 2, hallucinationDetected=false, defects=[], and score>=9, set `refinedFluxPrompt` to null.',
     `Previous FLUX.2 prompt used:\n${currentPrompt}`,
   ].join('\n');
 

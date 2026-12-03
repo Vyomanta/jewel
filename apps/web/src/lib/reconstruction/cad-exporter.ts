@@ -1,3 +1,4 @@
+import {appendGemstonesToGlb} from './glb-assembly';
 import * as THREE from 'three';
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
 import { zipSync, strToU8 } from 'fflate';
@@ -9,6 +10,8 @@ import {
   calibrateJewelryToMillimeters,
   estimateMetalWeights,
 } from './ring-calibration';
+import type { PlacedStone3D } from './stone-placement';
+import type { PipelineGates } from '../pipeline';
 import { placeStonesOnJewelryMesh } from './stone-placement';
 
 type Rhino3dmModule = Awaited<ReturnType<typeof rhino3dm>>;
@@ -160,6 +163,7 @@ function buildScaledGemGeometry(
   depthMm: number,
   positionMm: [number, number, number],
   normalVec?: [number, number, number],
+  rotationQuaternion?: [number,number,number,number],
 ): THREE.BufferGeometry {
   const raw = gemstoneTriangles(cut);
   const quat = new THREE.Quaternion();
@@ -167,11 +171,12 @@ function buildScaledGemGeometry(
     const n = new THREE.Vector3(...normalVec).normalize();
     if (n.lengthSq() > 0.5) quat.setFromUnitVectors(new THREE.Vector3(0, 1, 0), n);
   }
+  if(rotationQuaternion)quat.fromArray(rotationQuaternion);
   const v = new THREE.Vector3();
   const scaled = new Float32Array(raw.length);
   for (let i = 0; i < raw.length; i += 3) {
     v.set(raw[i]! * widthMm, raw[i + 1]! * depthMm, raw[i + 2]! * lengthMm);
-    if (normalVec) v.applyQuaternion(quat);
+    if (normalVec||rotationQuaternion) v.applyQuaternion(quat);
     scaled[i] = v.x + positionMm[0];
     scaled[i + 1] = v.y + positionMm[1];
     scaled[i + 2] = v.z + positionMm[2];
@@ -183,6 +188,8 @@ function buildScaledGemGeometry(
 }
 
 export type VendorCadExportInput = {
+  verifiedPlaced?: PlacedStone3D[];
+  verification?: PipelineGates | undefined;
   metalGroup: THREE.Object3D;
   originalGlbBytes?: Uint8Array;
   analysis?: Analysis;
@@ -224,7 +231,7 @@ export async function exportVendorCadPackage(input: VendorCadExportInput): Promi
   const bbox = metalGeoMm.boundingBox!;
   const crownTopY = bbox.max.y;
 
-  // 2. Watertight millimeter STL export
+  // 2. Millimeter reference STL export; casting acceptance requires separate engineering review.
   const stlExporter = new STLExporter();
   const stlMesh = new THREE.Mesh(metalGeoMm);
   const stlResult = stlExporter.parse(stlMesh, { binary: true });
@@ -307,16 +314,24 @@ export async function exportVendorCadPackage(input: VendorCadExportInput): Promi
   const mmMeshGroup = new THREE.Group();
   mmMeshGroup.add(new THREE.Mesh(metalGeoMm));
   mmMeshGroup.updateMatrixWorld(true);
-  const placedInMm = input.analysis && input.analysis.stones.length > 0
+  const placementTransform=cal.meshToMillimeters;
+  const normalMatrix=new THREE.Matrix3().getNormalMatrix(placementTransform);
+  const rotation=new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().extractRotation(placementTransform));
+  const placedInMm = input.verifiedPlaced ? input.verifiedPlaced.map(p=>({
+    ...p,position:new THREE.Vector3(...p.position).applyMatrix4(placementTransform).toArray() as [number,number,number],
+    normal:new THREE.Vector3(...p.normal).applyNormalMatrix(normalMatrix).toArray() as [number,number,number],
+    width:p.width*cal.mmPerUnit,length:p.length*cal.mmPerUnit,depth:p.depth*cal.mmPerUnit,
+    rotationQuaternion:p.rotationQuaternion?rotation.clone().multiply(new THREE.Quaternion(...p.rotationQuaternion)).toArray() as [number,number,number,number]:undefined,
+  })) : input.analysis && input.analysis.stones.length > 0
     ? placeStonesOnJewelryMesh(mmMeshGroup, estimateJewelryFrame(mmMeshGroup, itemCategory, itemSubType), input.analysis).placed
     : [];
 
   const stoneBom: Array<Record<string, unknown>> = [];
   if (placedInMm.length > 0) {
     placedInMm.forEach(p => {
-      const wMm = Math.max(0.8, p.width);
-      const lMm = Math.max(0.8, p.length);
-      const dMm = Math.max(0.5, p.depth);
+      const wMm = Math.max(0.001, p.width);
+      const lMm = Math.max(0.001, p.length);
+      const dMm = Math.max(0.001, p.depth);
       const posMm: [number, number, number] = [
         Number(p.position[0].toFixed(2)),
         Number(p.position[1].toFixed(2)),
@@ -324,7 +339,7 @@ export async function exportVendorCadPackage(input: VendorCadExportInput): Promi
       ];
       const norm: [number, number, number] = p.normal;
 
-      const gemGeo = buildScaledGemGeometry(p.cut, wMm, lMm, dMm, posMm, norm);
+      const gemGeo = buildScaledGemGeometry(p.cut, wMm, lMm, dMm, posMm, norm, p.rotationQuaternion);
       const gemRMesh = addThreeGeometryToRhinoMesh(rhino, gemGeo);
       const gAttr = new rhino.ObjectAttributes();
       gAttr.layerIndex = lGems;
@@ -346,7 +361,7 @@ export async function exportVendorCadPackage(input: VendorCadExportInput): Promi
         posMm[1] - norm[1] * 0.12,
         posMm[2] - norm[2] * 0.12,
       ];
-      const cutterGeo = buildScaledGemGeometry(p.cut, wMm + 0.16, lMm + 0.16, dMm + 0.35, cutterPos, norm);
+      const cutterGeo = buildScaledGemGeometry(p.cut, wMm + 0.16, lMm + 0.16, dMm + 0.35, cutterPos, norm, p.rotationQuaternion);
       const cutterRMesh = addThreeGeometryToRhinoMesh(rhino, cutterGeo);
       const cAttr = new rhino.ObjectAttributes();
       cAttr.layerIndex = lCutters;
@@ -367,6 +382,8 @@ export async function exportVendorCadPackage(input: VendorCadExportInput): Promi
         positionMm: posMm,
         surfaceSnapped: p.surfaceSnapped,
         placementBasis: p.placementBasis,
+        color: p.color,
+        rotationQuaternion: p.rotationQuaternion ?? null,
       });
     });
   } else {
@@ -435,11 +452,22 @@ export async function exportVendorCadPackage(input: VendorCadExportInput): Promi
   const verifiedLayers = verifyDoc.layers().count;
   const verifiedObjects = verifyDoc.objects().count;
   const verifiedUnitSystem = verifyDoc.settings().modelUnitSystem;
+  const verifiedStoneIds:string[]=[];
+  for(let i=0;i<verifiedObjects;i++){
+    const object=verifyDoc.objects().get(i),attributes=object.attributes();
+    if(attributes.layerIndex===lGems)verifiedStoneIds.push(attributes.getUserString('stone_id'));
+    freeWasm(attributes);freeWasm(object);
+  }
   freeWasm(verifyDoc);
+  if(verifiedLayers!==5||verifiedObjects!==4+stoneBom.length*2||verifiedUnitSystem!==rhino.UnitSystem.Millimeters||JSON.stringify(verifiedStoneIds.sort())!==JSON.stringify(stoneBom.map(s=>String(s.id)).sort())){
+    throw new Error('Reopened CAD package does not preserve the expected layers, units, metal, gemstone IDs and cutters.');
+  }
 
   const weights = estimateMetalWeights(volumeMm3);
   const report: Record<string, unknown> = {
     schemaVersion: '2.0.0',
+    geometrySource: input.verifiedPlaced ? 'verified customized assembly snapshot' : 'unverified placement recomputation',
+    verification: input.verification ?? null,
     units: 'millimeters',
     ringSizeUs: input.ringSizeUs,
     innerDiameterMm: input.innerDiameterMm,
@@ -462,6 +490,7 @@ export async function exportVendorCadPackage(input: VendorCadExportInput): Promi
       millimetersConfirmed: verifiedUnitSystem === rhino.UnitSystem.Millimeters,
       layerCount: verifiedLayers,
       objectCount: verifiedObjects,
+      stoneIdsConfirmed: true,
     },
     files: {
       master3dm: 'ring_master.3dm',
@@ -482,7 +511,7 @@ export async function exportVendorCadPackage(input: VendorCadExportInput): Promi
     'vendor_spec.json': strToU8(JSON.stringify(report, null, 2)),
   };
   if (input.originalGlbBytes) {
-    zipPayload['ring_preview.glb'] = input.originalGlbBytes;
+    zipPayload['ring_preview.glb'] = input.verifiedPlaced ? appendGemstonesToGlb(input.originalGlbBytes,input.verifiedPlaced) : input.originalGlbBytes;
   }
   const zipBytes = zipSync(zipPayload, { level: 6 });
 

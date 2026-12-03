@@ -1,5 +1,15 @@
 # Jewel — start here
 
+3 December update: the live upload flow now verifies analysis overlays, strictly
+checks metal-only conditioning, inspects actual 3D metal from four views, and
+automatically audits/repairs the browser assembly. CAD export requires an accepted
+snapshot of the current edited assembly. Old completed meshes are preserved but
+do not inherit new approvals. Restart the OneClick Colab cell after updating the
+app: worker protocol 2 is required. The new audit adds processing time and may
+request better evidence instead of accepting an uncertain reconstruction.
+See the 3 December implementation entry in `docs/WORK_LOG.md` for test evidence
+and remaining validation limits.
+
 Updated: 20 November 2026. Main working folder: `C:\Users\25002\Desktop\Jewel`.
 
 21 November update: the app's downloadable fresh-start notebook now has Drive-backed

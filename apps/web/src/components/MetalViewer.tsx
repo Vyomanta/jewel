@@ -5,6 +5,8 @@ import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {GLTFExporter} from 'three/addons/exporters/GLTFExporter.js';
 import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
+import {captureAssembly,captureContactSheet,applySceneRepair} from '@/lib/reconstruction/capture-assembly';
+import type {VerifiedLayout} from '@/lib/reconstruction/verified-assembly';
 import DiamondEditor from './DiamondEditor';
 import {gemstoneTriangles,type Assembly} from '@/lib/assembly';
 import {addFittedMeleeProngs,buildContouredHaloGroup} from '@/lib/parametric/ring-builder';
@@ -54,7 +56,7 @@ export default function MetalViewer({url,jobId,session}:{url:string;jobId?:strin
   const [sideScale,setSideScale]=useState(1.0);
   const [sideLift,setSideLift]=useState(0);
   const [sideColor,setSideColor]=useState('#f4fbff');
-  const [sideCutOverride,setSideCutOverride]=useState<SideStoneCut>('round');
+  const [sideCutOverride,setSideCutOverride]=useState<SideStoneCut|'auto'>('auto');
   const [selectedStoneIds,setSelectedStoneIds]=useState<string[]>([]);
   const [stoneColorOverrides,setStoneColorOverrides]=useState<Record<string,string>>({});
   const [showHalo,setShowHalo]=useState(true);
@@ -76,6 +78,12 @@ export default function MetalViewer({url,jobId,session}:{url:string;jobId?:strin
   const itemSubType=session?.analysis?.jewelry?.subType??'';
   const [earringPairMode,setEarringPairMode]=useState(false);
   const [savingEdits,setSavingEdits]=useState('');
+  const [auditStatus,setAuditStatus]=useState('Waiting for assembly');
+  const [auditApproved,setAuditApproved]=useState(false);
+  const [auditNonce,setAuditNonce]=useState(0);
+  const auditGeneration=useRef(0);
+  const latestIntent=useRef('');
+  const userChanges=useRef<Record<string,unknown>>({});
   const pointerDownRef=useRef<{x:number;y:number}|null>(null);
   useEffect(()=>{
     const element=mount.current;if(!element)return;let cancelled=false,frame=0;
@@ -89,22 +97,23 @@ export default function MetalViewer({url,jobId,session}:{url:string;jobId?:strin
     const diamondEnv=createStudioDiamondEnvTexture();
     const key=new THREE.DirectionalLight(0xffffff,3.4);key.position.set(3,4,5);const fill=new THREE.DirectionalLight(0xe6f0ff,1.8);fill.position.set(-4,2,-3);const rim=new THREE.DirectionalLight(0xffffff,2.2);rim.position.set(0,3,-5);scene.add(key,fill,rim,new THREE.HemisphereLight(0xffffff,0x303038,1.1));
     const material=new THREE.MeshStandardMaterial({color:0xf2f4f7,metalness:1,roughness:.08,envMapIntensity:2.4});let model:THREE.Group|undefined;
-    new GLTFLoader().load(url,gltf=>{
+    const load=(modelUrl:string,restored?:VerifiedLayout)=>new GLTFLoader().load(modelUrl,gltf=>{
       if(cancelled){gltf.scene.traverse(o=>{if(o instanceof THREE.Mesh)o.geometry.dispose();});return;}
       model=gltf.scene;model.traverse(o=>{if(o instanceof THREE.Mesh){if(o.material instanceof THREE.MeshStandardMaterial){o.material.roughnessMap=null;o.material.metalnessMap=null;o.material.metalness=1;o.material.roughness=.08;o.material.envMapIntensity=2.4;o.material.needsUpdate=true;}o.userData.originalMaterial=o.material;if(o.geometry.index)o.userData.originalIndex=o.geometry.index.clone();}});
       const bounds=new THREE.Box3().setFromObject(model),center=bounds.getCenter(new THREE.Vector3()),size=bounds.getSize(new THREE.Vector3());
       // Viewer framing only; the unchanged worker GLB is retained separately.
       const extent=Math.max(size.x,size.y,size.z);if(!Number.isFinite(extent)||extent<=0){setError('Generated mesh has empty bounds.');return;}
-      model.position.sub(center);const normalized=new THREE.Group();normalized.add(model);normalized.scale.setScalar(1/extent);
+      if(!restored)model.position.sub(center);const normalized=new THREE.Group();normalized.add(model);if(!restored)normalized.scale.setScalar(1/extent);
       const rawFrame=estimateJewelryFrame(normalized,itemCategory,itemSubType);
-      const canonical=new THREE.Group();canonical.add(normalized);canonical.applyMatrix4(rawFrame.toCanonical);canonical.updateMatrixWorld(true);
+      const canonical=new THREE.Group();canonical.add(normalized);if(!restored)canonical.applyMatrix4(rawFrame.toCanonical);canonical.updateMatrixWorld(true);
       const metalGroup=new THREE.Group();metalGroup.name='TRELLIS metal';metalGroup.add(canonical);
       const diamonds=new THREE.Group();diamonds.name='Separate editable gemstones';
       const adaptiveHead=new THREE.Group();adaptiveHead.name='Adaptive customizable center head';
       const assemblyGroup=new THREE.Group();assemblyGroup.name='Jewelry experimental assembly';assemblyGroup.add(metalGroup,diamonds,adaptiveHead);scene.add(assemblyGroup);
       if(session?.analysis&&session.analysis.stones.length>0){
         const canonFrame=estimateJewelryFrame(metalGroup,itemCategory,itemSubType);
-        const {placed}=placeStonesOnJewelryMesh(metalGroup,canonFrame,session.analysis);
+        const placed=restored?.stones??placeStonesOnJewelryMesh(metalGroup,canonFrame,session.analysis).placed;
+        if(restored){userChanges.current={savedCustomization:restored.intent};setMetal('Original PBR');setStoneColorOverrides(Object.fromEntries(placed.map(p=>[p.id,p.color])));}
         setAutoPlaced(placed);
         const detectedCenter=placed.find(p=>p.role==='center');
         if(detectedCenter?.color)setCenterColor(detectedCenter.color);
@@ -115,6 +124,7 @@ export default function MetalViewer({url,jobId,session}:{url:string;jobId?:strin
       camera.position.set(1.05,.75,1.45);controls.target.set(0,.05,0);controls.update();
       engine.current={renderer,scene,model:assemblyGroup,metal:metalGroup,diamonds,adaptiveHead,diamondEnv,material,key,fill,camera,controls};setLoaded(true);
     },undefined,()=>setError('Could not load this generated GLB. The original file is still available to download.'));
+    void (async()=>{try{const saved=jobId?await fetch(`/api/jobs/${jobId}/audit?snapshot=1`,{cache:'no-store'}).then(r=>r.json()):{};if(!cancelled)load(saved.metalUrl??url,saved.layout);}catch{if(!cancelled)load(url);}})();
     const resize=()=>{const w=element.clientWidth,h=element.clientHeight;renderer.setSize(w,h);camera.aspect=w/Math.max(h,1);camera.updateProjectionMatrix();};const observer=new ResizeObserver(resize);observer.observe(element);resize();
     const render=()=>{if(cancelled)return;controls.update();renderer.render(scene,camera);frame=requestAnimationFrame(render);};render();
     return()=>{cancelled=true;cancelAnimationFrame(frame);observer.disconnect();engine.current?.diamonds.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(o.material as THREE.Material).dispose();if(o.userData.exportMaterial instanceof THREE.Material)o.userData.exportMaterial.dispose();}});engine.current?.adaptiveHead.traverse(o=>{if(o instanceof THREE.Mesh){o.geometry.dispose();(o.material as THREE.Material).dispose();if(o.userData.exportMaterial instanceof THREE.Material)o.userData.exportMaterial.dispose();}});engine.current=null;controls.dispose();model?.traverse(o=>{if(o instanceof THREE.Mesh)o.geometry.dispose();});material.dispose();diamondEnv.dispose();texture.dispose();room.dispose();environment.dispose();renderer.dispose();renderer.forceContextLoss();renderer.domElement.remove();};
@@ -142,11 +152,11 @@ export default function MetalViewer({url,jobId,session}:{url:string;jobId?:strin
         // When Center Cut is changed (or adaptive head is on), the adaptive head replaces the center stone + prongs + basket together
         if(isCenter&&adaptiveMorphActive)continue;
         const isSide=p.role==='pave'||p.role==='shoulder';
-        const cut=(isSide?sideCutOverride:p.cut) as Assembly['stones'][number]['cut'];
+        const cut=(isSide&&sideCutOverride!=='auto'?sideCutOverride:p.cut) as Assembly['stones'][number]['cut'];
         const sc=isCenter?centerScale:sideScale;
         const col=isCenter?centerColor:(stoneColorOverrides[p.id]??sideColor);
         const w=p.width*sc;
-        const l=isSide?w*sideAspect:p.length*sc;
+        const l=isSide&&sideCutOverride!=='auto'?w*sideAspect:p.length*sc;
         const d=p.depth*sc;
         const geometry=new THREE.BufferGeometry();
         geometry.setAttribute('position',new THREE.Float32BufferAttribute(gemstoneTriangles(cut),3));
@@ -175,7 +185,7 @@ export default function MetalViewer({url,jobId,session}:{url:string;jobId?:strin
             mesh.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(normalVec,p.yawRad));
           }
         }
-        mesh.userData={stoneId:p.id,stoneRole:p.role,cut,placementBasis:p.placementBasis,facets:'idealized procedural approximation',physicalScaleKnown:false,exportMaterial};
+        mesh.userData={stoneId:p.id,stoneRole:p.role,cut,auditColor:col,placementBasis:p.placementBasis,facets:'idealized procedural approximation',physicalScaleKnown:false,exportMaterial};
         bindDiamondTracerRenderHook(mesh,tracerMat);
         e.diamonds.add(mesh);
         // Subtle selection highlight ring around clicked side diamonds
@@ -210,8 +220,8 @@ export default function MetalViewer({url,jobId,session}:{url:string;jobId?:strin
           }
         };
         addGroupProngs(renderedMelee.filter(m=>m.role==='halo'),'round',true);
-        addGroupProngs(renderedMelee.filter(m=>m.role==='pave'&&m.pos.x<0),sideCutOverride,false);
-        addGroupProngs(renderedMelee.filter(m=>m.role==='pave'&&m.pos.x>=0),sideCutOverride,false);
+        addGroupProngs(renderedMelee.filter(m=>m.role==='pave'&&m.pos.x<0),sideCutOverride==='auto'?'round':sideCutOverride,false);
+        addGroupProngs(renderedMelee.filter(m=>m.role==='pave'&&m.pos.x>=0),sideCutOverride==='auto'?'round':sideCutOverride,false);
         if(fittedBeads.length>0){
           const inst=new THREE.InstancedMesh(beadGeo,e.material,fittedBeads.length);
           inst.name='Shape-fitted micro-prong beads';
@@ -239,7 +249,7 @@ export default function MetalViewer({url,jobId,session}:{url:string;jobId?:strin
       const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute(gemstoneTriangles(stone.cut),3));geometry.scale(stone.width,stone.depth,stone.length);geometry.computeVertexNormals();
       const exportMaterial=new THREE.MeshPhysicalMaterial({color:stone.color,metalness:0,roughness:.06,transmission:.65,ior:2.417,thickness:.025,clearcoat:1});
       const tracerMat=createDiamondTracerMaterial(geometry,e.diamondEnv,{color:stone.color});
-      const mesh=new THREE.Mesh(geometry,tracerMat);mesh.name=`Gemstone ${idLabel} — ${stone.cut}`;mesh.position.fromArray(pos);mesh.rotation.set(...rot.map(THREE.MathUtils.degToRad) as [number,number,number]);mesh.userData={stoneId:idLabel,cut:stone.cut,placementBasis:basisLabel,facets:'idealized procedural approximation',physicalScaleKnown:false,exportMaterial};bindDiamondTracerRenderHook(mesh,tracerMat);e.diamonds.add(mesh);
+      const mesh=new THREE.Mesh(geometry,tracerMat);mesh.name=`Gemstone ${idLabel} — ${stone.cut}`;mesh.position.fromArray(pos);mesh.rotation.set(...rot.map(THREE.MathUtils.degToRad) as [number,number,number]);mesh.userData={stoneId:idLabel,cut:stone.cut,auditColor:stone.color,placementBasis:basisLabel,facets:'idealized procedural approximation',physicalScaleKnown:false,exportMaterial};bindDiamondTracerRenderHook(mesh,tracerMat);e.diamonds.add(mesh);
     };
     for(const stone of visibleStones){addStoneMesh(stone,stone.position,stone.rotation,stone.id,stone.basis);}
     let mirrored=0;
@@ -393,37 +403,60 @@ export default function MetalViewer({url,jobId,session}:{url:string;jobId?:strin
       e.model.position.x=0;
     }
   },[earringPairMode,loaded,metal,centerCutOverride,sideCutOverride,centerScale,sideScale,centerColor,sideColor,showStones,showHalo,showPave]);
-  async function persistLiveEdits(){
-    if(!jobId||autoPlaced.length===0)return;
-    setSavingEdits('Saving…');
-    try{
-      const payload={
-        version:1,
-        metalRotation:assembly?.metalRotation??[0,0,0],
-        stones:autoPlaced.map(p=>{
-          const isCenter=p.role==='center';
-          const sc=isCenter?centerScale:sideScale;
-          const cut=(isCenter&&centerCutOverride!=='auto'?centerCutOverride:p.role==='pave'||p.role==='shoulder'?sideCutOverride:p.cut) as Assembly['stones'][number]['cut'];
-          const col=isCenter?centerColor:(stoneColorOverrides[p.id]??sideColor);
-          const nVec=new THREE.Vector3(...p.normal).normalize();
-          const lift=isCenter?centerLift:sideLift;
-          const pos:[number,number,number]=[
-            p.position[0]+nVec.x*lift+(isCenter?centerOffsetX:0),
-            p.position[1]+nVec.y*lift,
-            p.position[2]+nVec.z*lift+(isCenter?centerOffsetZ:0),
-          ];
-          const visible=showStones&&(p.role==='halo'?showHalo:p.role==='pave'||p.role==='shoulder'?showPave:true);
-          return {id:p.id,label:`${p.role} ${p.id}`,cut,visible,width:p.width*sc,length:p.length*sc,depth:p.depth*sc,position:pos,rotation:[0,0,0] as [number,number,number],color:col,basis:'manual' as const};
-        }),
-      };
-      const res=await fetch(`/api/jobs/${jobId}/assembly`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-      if(!res.ok)throw new Error('Save failed');
-      setSavingEdits('Saved to job');
-      setTimeout(()=>setSavingEdits(''),2500);
-    }catch{
-      setSavingEdits('Save failed');
-    }
-  }
+  async function persistLiveEdits(){setAuditNonce(n=>n+1);}
+
+  useEffect(()=>{
+    if(!loaded||!jobId||!session?.analysisRevision||!engine.current)return;
+    const generation=++auditGeneration.current;
+    const editRevision=crypto.randomUUID();
+    setAuditApproved(false);setAuditStatus('Step 5: checking current assembly…');
+    const intent=Object.keys(userChanges.current).length?JSON.stringify(userChanges.current):'No user-requested design changes: match the original photograph exactly.';
+    latestIntent.current=intent;
+    const invalidation=fetch(`/api/jobs/${jobId}/audit`,{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({editRevision})});
+    const timer=setTimeout(()=>{void (async()=>{
+      try{
+        const invalid=await invalidation;if(!invalid.ok)throw new Error('Could not invalidate the previous verification');
+        if(generation!==auditGeneration.current)return;
+        let baseline:VerifiedLayout|undefined;
+        for(let round=0;round<=3;round++){
+          if(generation!==auditGeneration.current||!engine.current)return;
+          setAuditStatus(`Step 5: visual + geometry check ${round+1}/4…`);
+          const e=engine.current;
+          const shot=captureContactSheet(e,itemCategory);
+          const snap=await captureAssembly(e,autoPlaced,{jobId,analysisRevision:session.analysisRevision!,metalHex:metal==='Original PBR'?null:activeMetalHex(metal),intent});
+          baseline??=snap.layout;
+          const raw=new Uint8Array(await snap.metal.arrayBuffer());
+          const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',raw)),b=>b.toString(16).padStart(2,'0')).join('');
+          for(let off=0;off<raw.length;off+=1_800_000){
+            if(generation!==auditGeneration.current)return;
+            const chunk=raw.subarray(off,off+1_800_000);let binary='';
+            for(let i=0;i<chunk.length;i+=32768)binary+=String.fromCharCode(...chunk.subarray(i,i+32768));
+            const upload=await fetch(`/api/jobs/${jobId}/audit`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({editRevision,snapshotHash:digest,offset:off,data:btoa(binary)})});
+            if(!upload.ok)throw new Error((await upload.json()).error??'Snapshot upload failed');
+          }
+          const form=new FormData();form.append('render',shot,'assembly.jpg');form.append('layout',JSON.stringify(snap.layout));form.append('baseline',JSON.stringify(baseline));form.append('metalSha256',digest);form.append('editRevision',editRevision);form.append('round',String(round));
+          const response=await fetch(`/api/jobs/${jobId}/audit`,{method:'POST',body:form});
+          const verdict=await response.json();
+          if(generation!==auditGeneration.current)return;
+          if(!response.ok)throw new Error(verdict.error??'Assembly verification unavailable');
+          window.dispatchEvent(new Event('jewel-pipeline-updated'));
+          if(verdict.reachedTarget){setAuditApproved(true);setAuditStatus(`Step 5 passed (${verdict.totalScore}/10). Exact assembly saved for CAD.`);setSavingEdits('Verified & saved');return;}
+          if(verdict.repairDirectives?.route==='gate1_semimount_retry'){
+            setAuditStatus('Step 5 identified an upstream metal defect — re-running semi-mount and reconstruction…');
+            const retry=await fetch(`/api/jobs/${jobId}/retry`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({feedback:verdict.repairDirectives.refinedFluxPrompt??verdict.defects.join('; ')})});
+            const next=await retry.json();if(!retry.ok)throw new Error(next.error??'Upstream recovery stopped');
+            window.location.assign(`/?session=${session.id}&job=${next.id}`);return;
+          }
+          if(round===3||!verdict.repairedPlacement){
+            setAuditStatus(`Step 5 blocked: ${(verdict.defects??[]).join('; ')||verdict.summary}`);setSavingEdits('Needs correction');return;
+          }
+          setAuditStatus(`Step 5: applying bounded correction ${round+1}/3…`);
+          applySceneRepair(e,verdict.repairedPlacement.placed,verdict.repairedPlacement.metalHex);
+        }
+      }catch(error){if(generation===auditGeneration.current){setAuditStatus(`Verification stopped: ${(error as Error).message}`);setSavingEdits('Unverified');}}
+    })();},1200);
+    return()=>{clearTimeout(timer);auditGeneration.current++;};
+  },[loaded,jobId,session?.analysisRevision,autoPlaced,assembly,metal,centerCutOverride,sideCutOverride,customHeadOn,centerScale,centerLift,centerOffsetX,centerOffsetZ,centerColor,sideScale,sideLift,sideColor,stoneColorOverrides,showHalo,showPave,showStones,mirrorOccluded,headCut,headSetting,headProngs,headSize,headY,headZ,headRotY,headStoneColor,headMetal,auditNonce]);
   function save(data:Blob,name:string){const link=document.createElement('a'),href=URL.createObjectURL(data);link.href=href;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(href),1000);}
   async function download(){const e=engine.current;if(!e)return;try{const object=e.model.clone(true);object.position.set(0,0,0);object.traverse(o=>{if(o instanceof THREE.Mesh&&o.material instanceof THREE.ShaderMaterial&&o.userData.exportMaterial instanceof THREE.Material){o.material=o.userData.exportMaterial;}});object.getObjectByName('Separate editable gemstones')!.visible=true;const exported=new THREE.Scene();exported.name='Metal and independent gemstones with studio lights';exported.userData={physicalScaleKnown:false,assembly,lightingPreset:{metal,exposure,roughness,lighting,environment:'Procedural room environment is viewer-only; preset saved separately'}};const key=e.key.clone(),fill=e.fill.clone();key.name='Studio key';fill.name='Studio fill';exported.add(object,key,fill);const glb=await new GLTFExporter().parseAsync(exported,{binary:true});if(glb instanceof ArrayBuffer)save(new Blob([glb],{type:'model/gltf-binary'}),assembly?'jewelry-assembly-preview.glb':'jewelry-metal-preview.glb');}catch{setError('Preview export failed. Use the untouched mesh download instead.');}}
   function handleCanvasPointerDown(ev: React.PointerEvent<HTMLDivElement>) {
@@ -472,7 +505,7 @@ export default function MetalViewer({url,jobId,session}:{url:string;jobId?:strin
       return st ? `${st.role === 'halo' ? 'Halo' : 'Side Pavé'} ${id}` : id;
     })
     .slice(0, 3);
-  return <div className="viewer-card"><div ref={mount} className="viewer-canvas" aria-label="Interactive metal model" onPointerDown={handleCanvasPointerDown} onPointerUp={handleCanvasPointerUp} style={{cursor:'pointer'}}/>{error&&<p className="error">{error}</p>}
+  return <div className="viewer-card" onChangeCapture={event=>{const input=event.target as HTMLInputElement;const label=input.getAttribute('aria-label')??input.closest('label')?.textContent??input.name??'control';userChanges.current[label]=input.type==='checkbox'?input.checked:input.value;}}><p role="status" aria-live="polite" className={auditApproved?'notice':'muted'}>{auditStatus}</p><div ref={mount} className="viewer-canvas" aria-label="Interactive metal model" onPointerDown={handleCanvasPointerDown} onPointerUp={handleCanvasPointerUp} style={{cursor:'pointer'}}/>{error&&<p className="error">{error}</p>}
     {sideRoleStones.length>0&&<div className="panel" style={{marginTop:'0.5rem',padding:'0.65rem 0.9rem',display:'flex',flexWrap:'wrap',alignItems:'center',gap:'0.55rem',justifyContent:'space-between'}}>
       <div style={{fontSize:'0.82rem'}}>
         {selectedStoneIds.length>0
@@ -493,7 +526,7 @@ export default function MetalViewer({url,jobId,session}:{url:string;jobId?:strin
     <div className="viewer-controls"><label>Backdrop<select aria-label="Studio backdrop" value={backdrop} onChange={e=>setBackdrop(e.target.value as 'black'|'white')}><option value="black">Black Velvet</option><option value="white">Studio White</option></select></label><label>Material<select aria-label="Metal material" value={metal} onChange={e=>setMetal(e.target.value)}>{['Original PBR','Silver','Gold','Rose gold'].map(x=><option key={x}>{x}</option>)}</select></label><label>Lighting<select aria-label="Studio lighting" value={lighting} onChange={e=>setLighting(e.target.value)}>{['Studio','Soft','Dramatic'].map(x=><option key={x}>{x}</option>)}</select></label>
     <label>Exposure<input type="range" min="0.4" max="2.5" step=".05" value={exposure} onChange={e=>setExposure(+e.target.value)}/></label><label>Roughness<input type="range" min=".05" max=".9" step=".05" value={roughness} onChange={e=>setRoughness(+e.target.value)}/></label>
     <label className="checkbox"><input type="checkbox" checked={wire} onChange={e=>setWire(e.target.checked)}/> Wireframe</label></div>
-    <div className="button-row"><button className="secondary" disabled={!loaded} onClick={()=>{const e=engine.current;if(e){e.camera.position.set(1.25,.95,1.55);e.controls.target.set(0,0,0);e.controls.update();}}}>Reset view</button><button className="primary" disabled={!loaded} onClick={download}>Download styled GLB</button><a className="text-link" href={`${url}?download=1`}>Untouched mesh</a><button className="text-link" onClick={()=>save(new Blob([JSON.stringify({metal,exposure,roughness,lighting,environment:'procedural studio; viewer lighting is not baked into the mesh'},null,2)],{type:'application/json'}),'studio-lighting.json')}>Lighting preset</button></div>
+    <div className="button-row"><button className="secondary" disabled={!loaded} onClick={()=>{const e=engine.current;if(e){e.camera.position.set(1.25,.95,1.55);e.controls.target.set(0,0,0);e.controls.update();}}}>Reset view</button><button className="primary" disabled={!loaded||!auditApproved} onClick={download}>Download styled GLB</button><a className="text-link" href={`${url}?download=1`}>Untouched mesh</a><button className="text-link" onClick={()=>save(new Blob([JSON.stringify({metal,exposure,roughness,lighting,environment:'procedural studio; viewer lighting is not baked into the mesh'},null,2)],{type:'application/json'}),'studio-lighting.json')}>Lighting preset</button></div>
     <div className="panel" style={{marginTop:'0.75rem',padding:'0.9rem'}}>
       <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:'0.5rem',marginBottom:'0.5rem'}}>
         <p className="eyebrow" style={{margin:0}}>LIVE {itemCategory.toUpperCase()} &amp; GEMSTONE CUSTOMIZER</p>
@@ -514,7 +547,7 @@ export default function MetalViewer({url,jobId,session}:{url:string;jobId?:strin
         <label>Center Color<select aria-label="Center gem color" value={centerColor} onChange={e=>setCenterColor(e.target.value)}><option value="#f4fbff">White Diamond</option><option value="#ffe66d">Canary Yellow</option><option value="#f9c6d4">Pink Diamond</option><option value="#7bc8ff">Blue Sapphire</option><option value="#4fd18b">Emerald</option><option value="#e84a68">Ruby</option></select></label>
       </div>
       <div className="viewer-controls" style={{padding:'0.4rem 0'}}>
-        <label>Side Diamond Shape (Auto-Fits Prongs)<select aria-label="Side diamond shape" value={sideCutOverride} onChange={e=>setSideCutOverride(e.target.value as SideStoneCut)}>{SIDE_STONE_CUTS.map(c=><option key={c} value={c}>{c}</option>)}</select></label>
+        <label>Side Diamond Shape (Auto-Fits Prongs)<select aria-label="Side diamond shape" value={sideCutOverride} onChange={e=>setSideCutOverride(e.target.value as SideStoneCut)}><option value="auto">Detected Original</option>{SIDE_STONE_CUTS.map(c=><option key={c} value={c}>{c}</option>)}</select></label>
         <label>Side / Pavé Size ({Math.round(sideScale*100)}%)<input type="range" min="0.55" max="1.6" step="0.05" value={sideScale} onChange={e=>setSideScale(+e.target.value)}/></label>
         <label>Side / Pavé Lift ({sideLift.toFixed(3)})<input type="range" min="-0.04" max="0.05" step="0.002" value={sideLift} onChange={e=>setSideLift(+e.target.value)}/></label>
         <label>Side Gem Color<select aria-label="Side gem color" value={sideColor} onChange={e=>setSideColor(e.target.value)}><option value="#f4fbff">White Diamond</option><option value="#ffe66d">Canary Yellow</option><option value="#f9c6d4">Pink Diamond</option><option value="#7bc8ff">Blue Sapphire</option><option value="#4fd18b">Emerald</option><option value="#e84a68">Ruby</option></select></label>

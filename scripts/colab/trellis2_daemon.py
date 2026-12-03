@@ -49,6 +49,7 @@ from trellis2_conditioning import (  # noqa: E402
     select_trellis2_pipeline_type,
     strip_bottom_drop_shadow,
     validate_jewelry_mesh_integrity,
+    render_metal_contact_sheet,
 )
 
 # --- Environment config passed by the thin Colab launcher ---
@@ -107,7 +108,7 @@ def get_vram_gib() -> float:
 def post_api(payload: dict[str, Any], timeout: int = 120) -> dict[str, Any]:
     req = urllib.request.Request(
         API,
-        data=json.dumps(payload).encode("utf-8"),
+        data=json.dumps({**payload, "workerProtocol": 2}).encode("utf-8"),
         headers={
             "X-Jewel-Token": BRIDGE_TOKEN,
             "Content-Type": "application/json",
@@ -585,14 +586,27 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
         flux_swap_total = 0.0
         last_flux_mode = "direct_cuda"
 
-        for g1_idx in range(2):
+        for g1_idx in range(3):
             # Attempt 1 ALWAYS uses fast 4-step (~6-10s direct GPU); Attempt 2 escalates to base-4B only if score < 7
-            model_to_use = FAST_FLUX_MODEL if g1_idx == 0 else (BASE_FLUX_MODEL if best_score < 7 else FAST_FLUX_MODEL)
-            cand, flux_mode, swap_s = run_flux_edit(pool, raw_original, cur_prompt, model_to_use, int(job.get("seed", 42)) + g1_idx * 73, save_stage)
-            flux_swap_total += swap_s
-            last_flux_mode = flux_mode
-            cand_path = work / f"semimount-attempt-{g1_idx + 1}.png"
-            cand.save(cand_path)
+            model_to_use = FAST_FLUX_MODEL if g1_idx == 0 else BASE_FLUX_MODEL
+            try:
+                if g1_idx == 2:
+                    save_stage("Step 3: escalating to native image editor after FLUX rejection...")
+                    native = post_api({"action": "generate_semimount", "jobId": job_id, "leaseId": lease_id, "prompt": cur_prompt}, timeout=180)
+                    import io
+                    cand = Image.open(io.BytesIO(base64.b64decode(native["processed"]))).convert("RGB")
+                    model_to_use = str(native.get("model", "native-image-editor"))
+                    flux_mode, swap_s = "native_image_edit", 0.0
+                else:
+                    cand, flux_mode, swap_s = run_flux_edit(pool, raw_original, cur_prompt, model_to_use, int(job.get("seed", 42)) + g1_idx * 73, save_stage)
+                flux_swap_total += swap_s
+                last_flux_mode = flux_mode
+                cand_path = work / f"semimount-attempt-{g1_idx + 1}.png"
+                cand.save(cand_path)
+            except Exception as generation_error:
+                gate1_history.append({"attempt":g1_idx+1,"score":0,"pass":False,"defects":[str(generation_error)[:500]]})
+                save_stage(f"Step 3 generation attempt {g1_idx+1} failed; escalating without approval...")
+                continue
             try:
                 b64_img = base64.b64encode(cand_path.read_bytes()).decode("ascii")
                 vres = post_api({
@@ -613,23 +627,22 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
                     "pass": passed,
                     "defects": verdict.get("defects", []),
                 })
-                if score > best_score:
+                if passed and score > best_score:
                     best_score = score
                     best_semi = cand
                 save_stage(f"Gate 1 audit attempt {g1_idx + 1}: {score}/10 (pass={passed})")
                 if passed and score >= 8:
                     break
                 refined = verdict.get("refinedFluxPrompt")
-                if refined and isinstance(refined, str) and len(refined.strip()) >= 30 and g1_idx == 0:
+                if refined and isinstance(refined, str) and len(refined.strip()) >= 30 and g1_idx < 2:
                     cur_prompt = refined.strip()
-                else:
-                    break
             except Exception as v_exc:
-                save_stage(f"Gate 1 verify skipped ({v_exc}); continuing")
-                best_semi = cand
-                break
+                raise RuntimeError(f"Step 3 verification unavailable; 3D generation blocked: {v_exc}") from v_exc
 
-        original = best_semi or original
+        if best_semi is None:
+            defects = "; ".join(gate1_history[-1].get("defects", [])) if gate1_history else "No passing verdict"
+            raise RuntimeError(f"Step 3 rejected all attempts: {defects}")
+        original = best_semi
         original.save(work / "semimount-generated.png")
         report["semimountSeconds"] = round(time.perf_counter() - t_sm, 2)
         report["fluxSwapSeconds"] = round(flux_swap_total, 2)
@@ -640,17 +653,23 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
             last_defects = "; ".join(gate1_history[-1].get("defects") or []) or "semi-mount score below 7/10"
             raise RuntimeError(f"Gate 1 quality guard blocked 3D build ({best_score}/10): {last_defects}")
 
+    if not job.get("generateOpenSourceSemimount"):
+        import io
+        evidence = io.BytesIO(); original.save(evidence, format="PNG")
+        vres = post_api({"action": "verify_semimount", "jobId": job_id, "leaseId": lease_id, "processed": base64.b64encode(evidence.getvalue()).decode("ascii")}, timeout=90)
+        if not (vres.get("verdict") or {}).get("pass"):
+            raise RuntimeError("Step 3 rejected supplied conditioning. Review metal-only image before reconstruction.")
     clean_rgba = pool.prepare_clean_rgba(original)
     clean_rgba.save(work / "processed-0.png")
 
     # --- Gate 2: Warm TRELLIS.2-4B + crash-isolated PBR GLB bake ---
     glb_path = work / "metal.glb"
     seed = int(job.get("seed", 42))
-    max_attempts = 2 if bool(job.get("enableMeshGate", True)) else 1
+    max_attempts = 3
     gate2_result: dict[str, Any] = {}
 
     for attempt in range(max_attempts):
-        attempt_seed = seed if attempt == 0 else seed + 101
+        attempt_seed = seed + attempt * 101
         pipe, t2_swap_s = pool.get_trellis2(str(job.get("modelId") or DEFAULT_TRELLIS_MODEL), save_stage)
         report["trellisSwapSeconds"] = t2_swap_s
         save_stage(f"Warm TRELLIS.2 ({requested_pipe}) inference (attempt {attempt + 1}/{max_attempts})...")
@@ -672,9 +691,30 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
             report["postprocessFallback"] = fb
         report["postprocessSeconds"] = round(time.perf_counter() - t_post, 2)
 
-        gate2_result = validate_jewelry_mesh_integrity(glb_path, category=item_category, sub_type=item_subtype)
-        if gate2_result["pass"] or attempt + 1 >= max_attempts:
+        gate2_result = validate_jewelry_mesh_integrity(glb_path, category=item_category, sub_type=item_subtype, shank_style=str(job.get("shankStyle") or ""))
+        save_stage("Step 4: inspecting actual metal from four angles with Vision + geometry...")
+        proof = render_metal_contact_sheet(glb_path, work / f"metal-proof-{attempt + 1}.png")
+        mesh_sha = hashlib.sha256(glb_path.read_bytes()).hexdigest()
+        metal_verdict = post_api({"action": "verify_metal_3d", "jobId": job_id, "leaseId": lease_id,
+            "sha256": mesh_sha, "render": base64.b64encode(proof.read_bytes()).decode("ascii"), "report": gate2_result}, timeout=100).get("verdict") or {}
+        report.setdefault("metalAttempts", []).append({"attempt":attempt+1,"seed":attempt_seed,"inferenceSeconds":report["inferenceSeconds"],"postprocessSeconds":report["postprocessSeconds"],"integrity":gate2_result,"vision":metal_verdict})
+        if gate2_result["pass"] and metal_verdict.get("pass"):
             break
+        if attempt + 1 >= max_attempts:
+            raise RuntimeError("Step 4 rejected metal after three attempts: " + "; ".join(gate2_result["defects"] + metal_verdict.get("defects", [])))
+        if metal_verdict.get("retryStage") in ("needs_input", "analysis"):
+            raise RuntimeError("Step 4 requires better source evidence or corrected analysis: " + str(metal_verdict.get("correction", "")))
+        if metal_verdict.get("retryStage") == "semimount":
+            save_stage("Step 4 diagnosis: correcting upstream semi-mount against the original photo...")
+            native = post_api({"action":"generate_semimount","jobId":job_id,"leaseId":lease_id,"prompt":str(metal_verdict.get("correction", "Preserve original settings and open baskets"))[:1400]}, timeout=180)
+            import io
+            revised = Image.open(io.BytesIO(base64.b64decode(native["processed"]))).convert("RGB")
+            buf = io.BytesIO(); revised.save(buf, format="PNG")
+            check = post_api({"action":"verify_semimount","jobId":job_id,"leaseId":lease_id,"processed":base64.b64encode(buf.getvalue()).decode("ascii")}, timeout=100)
+            if not (check.get("verdict") or {}).get("pass"):
+                raise RuntimeError("Upstream semi-mount correction did not pass. Reconstruction stopped.")
+            clean_rgba = pool.prepare_clean_rgba(revised)
+            clean_rgba.save(work / "processed-0.png")
         save_stage(f"Gate 2 retry: {'; '.join(gate2_result['defects'])}")
 
     glb_bytes = glb_path.read_bytes()

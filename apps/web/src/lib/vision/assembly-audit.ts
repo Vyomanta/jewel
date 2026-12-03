@@ -30,6 +30,7 @@ export const AssemblyRepairDirectivesSchema = z.object({
 export type AssemblyRepairDirectives = z.infer<typeof AssemblyRepairDirectivesSchema>;
 
 export const AssemblyAuditSchema = z.object({
+  hallucinationDetected: z.boolean(),
   overallSilhouetteMatch: z.number().int().min(0).max(2),
   diamondPlacementAccuracy: z.number().int().min(0).max(2),
   metalColorFidelity: z.number().int().min(0).max(2),
@@ -66,7 +67,7 @@ export function evaluateAssemblyAuditScore(
   targetScore = 9,
   options?: { gate3Pass?: boolean | undefined },
 ): { totalScore: number; pass: boolean; reachedTarget: boolean } {
-  const gate3Failed = options?.gate3Pass === false;
+  const gate3Failed = options?.gate3Pass === false || raw.hallucinationDetected;
   const placementScore = gate3Failed ? Math.min(1, raw.diamondPlacementAccuracy) : raw.diamondPlacementAccuracy;
   let totalScore =
     raw.overallSilhouetteMatch +
@@ -78,10 +79,11 @@ export function evaluateAssemblyAuditScore(
   if (gate3Failed) totalScore = Math.min(7, totalScore);
   const pass =
     !gate3Failed &&
-    totalScore >= 8 &&
-    placementScore >= 1 &&
-    raw.settingAndProngIntegrity >= 1 &&
-    raw.metalColorFidelity >= 1;
+    totalScore >= 9 &&
+    placementScore === 2 &&
+    raw.overallSilhouetteMatch === 2 &&
+    raw.settingAndProngIntegrity === 2 &&
+    raw.metalColorFidelity === 2 && raw.defects.length === 0;
   const reachedTarget = totalScore >= targetScore && pass && raw.metalColorFidelity === 2;
   return { totalScore, pass, reachedTarget };
 }
@@ -110,6 +112,7 @@ export async function auditAssembledRender(
   renderedSheetBuffer: Buffer,
   options?: {
     category?: string;
+    evidenceContext?: string;
     targetScore?: number;
     priorAttempts?: PriorRepairAttemptSummary[];
     currentMetalHex?: string;
@@ -121,7 +124,7 @@ export async function auditAssembledRender(
     throw new Error('GEMINI_API_KEY is required for Gate 4 assembly visual audit.');
   }
   const targetScore = Math.max(8, Math.min(10, options?.targetScore ?? 9));
-  const primaryModel = process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash';
+  const primaryModel = process.env.GEMINI_CRITIC_MODEL?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash';
   const fallbackModel = process.env.GEMINI_FALLBACK_MODEL?.trim() || '';
   const hasFallbackModel = Boolean(fallbackModel && fallbackModel !== primaryModel);
 
@@ -175,11 +178,13 @@ export async function auditAssembledRender(
     '3. metalColorFidelity (0..2): Does the 3D metal color (white/yellow/rose gold or two-tone) match Image 1?',
     integrityPrompt,
     '5. visualRealismAndPolish (0..2): Compare colored gemstone saturation (e.g. deep pink sapphire vs pale/washed-out pink) and diamond facet crispness against Image 1. If a colored stone looks noticeably paler or flatter than Image 1, you MUST score <= 1.',
+    'Set hallucinationDetected=true for missing/duplicate stones, inverted design, unsupported changed metal, or a changed structure. Explicit requested cut/color/size customizations below are allowed, but do not excuse floating stones or broken settings.',
+    ...(options?.evidenceContext ? [options.evidenceContext] : []),
     'List any concrete visual defects in `defects` and write a concise 1-2 sentence `summary`.',
     '',
     `CLOSED-LOOP AUTO-REPAIR DIRECTIVES (target score >= ${targetScore}/10):`,
-    `- If total score >= ${targetScore}, set \`repairDirectives\` to null.`,
-    `- If total score < ${targetScore}, populate \`repairDirectives\` with precise, bounded fixes:`,
+    `- Only if score >= ${targetScore}, every core criterion is 2, hallucinationDetected=false and defects=[], set \`repairDirectives\` to null.`,
+    `- For ANY failed criterion, nonempty defects, hallucinationDetected=true or score < ${targetScore}, populate \`repairDirectives\` with precise, bounded fixes:`,
     '  * Choose `route="gate3_local_repair"` when defects can be fixed by adjusting gemstone size, seating depth, X/Z centering, cut, gemstone color, melee size/embed, or metal alloy color.',
     '  * Choose `route="gate1_semimount_retry"` ONLY if the underlying 3D metal mesh itself is severely deformed (missing prongs, broken shank, filled finger hole) and provide a positive `refinedFluxPrompt`.',
     '  * Choose `route="parametric_fallback"` ONLY if the neural metal geometry cannot match a clean geometric ring design.',
@@ -220,7 +225,7 @@ export async function auditAssembledRender(
           responseMimeType: 'application/json',
           responseJsonSchema: compatibleSchema(z.toJSONSchema(AssemblyAuditSchema)),
           temperature: 0.1,
-          maxOutputTokens: 2048,
+          maxOutputTokens: 4096,
         },
       });
     },

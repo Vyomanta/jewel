@@ -1,0 +1,29 @@
+'use client';
+import {useEffect,useState} from 'react';
+import type {PipelineGates} from '@/lib/pipeline';
+import type {LabSession} from '@/lib/lab-schema';
+
+export default function PipelineVerification({session,jobId}:{session:LabSession|null;jobId?:string|undefined}){
+  const [gates,setGates]=useState<PipelineGates>({});
+  useEffect(()=>{
+    if(!session)return;
+    let stopped=false;
+    const refresh=async()=>{
+      try{
+        const current=await fetch(`/api/sessions/${session.id}`,{cache:'no-store'}).then(r=>r.json());
+        const result=jobId?await fetch(`/api/jobs/${jobId}/audit`,{cache:'no-store'}).then(r=>r.json()):{};
+        if(!stopped)setGates({...result.gates,...(current.analysisGate?{analysis:current.analysisGate}:{})});
+      }catch{/* Keep last recorded verdict; no optimistic pass. */}
+    };
+    void refresh();const timer=setInterval(refresh,6000);window.addEventListener('jewel-pipeline-updated',refresh);
+    return()=>{stopped=true;clearInterval(timer);window.removeEventListener('jewel-pipeline-updated',refresh);};
+  },[session?.id,jobId,session?.analysisRevision]);
+  if(!session)return null;
+  const stages=[['analysis','2 · Analysis'],['semimount','3 · Metal image'],['metal3d','4 · Metal 3D'],['assembly','5 · Gemstones'],['export','6 · CAD file']] as const;
+  return <section className="panel" aria-label="Pipeline verification" style={{margin:'12px 0'}}><strong>Output verification</strong><div style={{display:'flex',flexWrap:'wrap',gap:12,marginTop:8}}>{stages.map(([key,label])=>{
+    const gate=gates[key];return <details key={key} style={{flex:'1 1 150px',border:'1px solid #bbb',borderRadius:8,padding:8}}>
+      <summary>{gate?.status==='passed'?'✓':gate?.status==='failed'?'✕':'○'} {label}<br/><small>{gate?.status??'waiting'}{gate?.score!=null?` · ${gate.score}/10`:''}</small></summary>
+      {gate&&<><p className="tiny">Check {gate.attempt}/{gate.maxAttempts}</p>{gate.defects.map((d,i)=><p className="tiny" key={i}>{d}</p>)}{gate.actionTaken&&<p className="tiny">{gate.actionTaken}</p>}{gate.proofUrl&&<a href={gate.proofUrl} target="_blank" rel="noreferrer">Inspect evidence</a>}</>}
+    </details>;
+  })}</div></section>;
+}

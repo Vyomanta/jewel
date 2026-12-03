@@ -1,3 +1,6 @@
+import {requireGate} from '@/lib/pipeline';
+import {verifyAnalysis,analysisOverlay} from '@/lib/vision/stage-verify';
+import {hash} from '@/lib/store';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {body,failure} from '@/lib/http';
@@ -11,6 +14,14 @@ const schema=z.object({mode:z.enum(['single','stochastic','multidiffusion']),rev
 export async function POST(request:Request,ctx:{params:Promise<{id:string}>}){try{
   const session=await getSession((await ctx.params).id),data=schema.parse(await body(request));
   if(!session.analysis||!session.analysisRevision)throw new Error('Analyze the uploaded image first.');
+  if(session.analysisGate?.status!=='passed'||session.analysisGate.inputHash!==session.analysisRevision){
+    const original=await readSessionFile(session.id,'reference.png');
+    const overlay=await analysisOverlay(original,session.analysis);
+    const verdict=await verifyAnalysis(original,overlay,session.analysis);
+    session.analysisGate={stage:'analysis',status:verdict.pass?'passed':'failed',attempt:1,maxAttempts:3,score:verdict.totalScore,defects:verdict.defects,inputHash:session.analysisRevision,checkedAt:new Date().toISOString(),actionTaken:verdict.correction};
+    await saveSession(session);
+  }
+  requireGate(session.analysisGate,'Step 2 analysis',session.analysisRevision);
   const generateOpenSourceSemimount=Boolean(data.generateOpenSourceSemimount);
   const useSemimount=Boolean(data.useSemimount&&session.semimountUrl)&&!generateOpenSourceSemimount;
   if(data.mode==='single'&&!useSemimount&&!generateOpenSourceSemimount)for(const stone of data.stones){const issue=maskIssue(stone);if(issue)throw new Error(issue);}
@@ -46,6 +57,6 @@ export async function POST(request:Request,ctx:{params:Promise<{id:string}>}){tr
       }catch{}
     }
   }
-  const job:Job={id:randomUUID(),sessionId:session.id,analysisRevision:session.analysisRevision,category:session.analysis.category,...(subType?{subType}:{}),...(primaryCropBox?{primaryCropBox}:{}),enableMeshGate:true,useSemimount,generateOpenSourceSemimount,...(data.semimountOnly?{semimountOnly:true}:{}),...(semimountPrompt?{semimountPrompt}:{}),...(fluxModelId?{fluxModelId}:{}),status:'queued',mode:data.mode,createdAt:new Date().toISOString(),maskInset:data.maskInset,stones:data.stones,stage:generateOpenSourceSemimount?'Queued for Colab L4 (Vision prompt → FLUX.2 semi-mount → TRELLIS.2)':useSemimount?'Waiting for Colab L4 (hollow semi-mount)':'Waiting for the Colab Run cell'};
+  const job:Job={gates:{analysis:session.analysisGate},id:randomUUID(),sessionId:session.id,analysisRevision:session.analysisRevision,category:session.analysis.category,...(subType?{subType}:{}),...(primaryCropBox?{primaryCropBox}:{}),enableMeshGate:true,useSemimount,generateOpenSourceSemimount,...(data.semimountOnly?{semimountOnly:true}:{}),...(semimountPrompt?{semimountPrompt}:{}),...(fluxModelId?{fluxModelId}:{}),status:'queued',mode:data.mode,createdAt:new Date().toISOString(),maskInset:data.maskInset,stones:data.stones,stage:generateOpenSourceSemimount?'Queued for Colab L4 (Vision prompt → FLUX.2 semi-mount → TRELLIS.2)':useSemimount?'Waiting for Colab L4 (hollow semi-mount)':'Waiting for the Colab Run cell'};
   return await locked(async()=>{if((await jobs()).some(j=>j.sessionId===session.id&&['queued','processing'].includes(j.status)))throw new Error('This session already has a queued or running reconstruction.');await saveJob(job);return Response.json(publicJob(job),{status:202});});
 }catch(e){return failure(e);}}

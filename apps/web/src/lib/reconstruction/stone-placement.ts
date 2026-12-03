@@ -4,6 +4,7 @@ import type { CanonicalRingFrame } from './ring-frame';
 import type { ExtractedRingColors } from '../vision/color-extractor';
 
 export type PlacedStone3D = {
+  rotationQuaternion?: [number, number, number, number] | undefined;
   id: string;
   role: Stone['role'];
   cut: Stone['cut'];
@@ -12,7 +13,7 @@ export type PlacedStone3D = {
   /** Outward surface normal (+Y of the gemstone aligns with this). */
   normal: [number, number, number];
   /** Optional in-plane yaw rotation (radians around `normal`) to align fancy cuts to rectangular/oval baskets. */
-  yawRad?: number;
+  yawRad?: number | undefined;
   /** Width, length, depth in canonical mesh units. */
   width: number;
   length: number;
@@ -22,7 +23,7 @@ export type PlacedStone3D = {
   /** Visual color hint (white diamond default, or colored gem hex if known). */
   color: string;
   /** Provenance: directly observed from photo or inferred via 3-gate 3D symmetry mirroring. */
-  placementBasis: 'observed' | 'inferred_3d_mirror';
+  placementBasis: 'observed' | 'inferred_3d_mirror' | 'inferred_pattern';
 };
 
 export type SymmetryDecision = {
@@ -1134,7 +1135,7 @@ export function placeStonesOnRingMesh(
   const haloZone = (analysis.stoneZones ?? []).find(z => z.zoneType === 'halo' || z.zoneType === 'hidden_halo');
   const haloPattern = (analysis.patterns ?? []).find(p => p.type === 'halo_ring');
   const targetHaloCount = Math.min(
-    36,
+    300,
     Math.max(halos.length, haloZone?.estimatedCount ?? 0, haloPattern?.repeatCount ?? 0),
   );
   if (targetHaloCount > 0) {
@@ -1293,8 +1294,8 @@ export function placeStonesOnRingMesh(
   if (paves.length > 0 || leftZoneCount > 0 || rightZoneCount > 0) {
     const leftPaves = paves.filter(s => boxSpan(s).cx <= centerSpan.cx);
     const rightPaves = paves.filter(s => boxSpan(s).cx > centerSpan.cx);
-    const targetLeftCount = Math.min(16, Math.max(leftPaves.length, leftZoneCount));
-    const targetRightCount = Math.min(16, Math.max(rightPaves.length, rightZoneCount));
+    const targetLeftCount = Math.min(300, Math.max(leftPaves.length, leftZoneCount));
+    const targetRightCount = Math.min(300, Math.max(rightPaves.length, rightZoneCount));
 
     const startAngle = Math.min(0.56, Math.max(0.32, (geom.haloOuterRadiusX * 0.96) / Math.max(geom.shankOuterRadius, 1e-3)));
     const leftEndAngle = detectChannelEndAngle(raycaster, meshes, geom, frame.maxExtent, -1, startAngle, 1.55);
@@ -2015,7 +2016,7 @@ function placeStonesOnCurvedArcMesh(
   const bandW = Math.max(size.z * 0.65, R * 0.14);
 
   const arcZone = (analysis.stoneZones ?? []).find(z => ['hoop_arc', 'eternity', 'pave_row', 'channel'].includes(z.zoneType));
-  const targetCount = Math.min(40, Math.max(stones.length, arcZone?.estimatedCount ?? 0));
+  const targetCount = Math.min(300, Math.max(stones.length, arcZone?.estimatedCount ?? 0));
   const isFull = /full|360|eternity/i.test(`${analysis.title} ${analysis.summary}`) || targetCount >= 24;
   const totalArc = isFull ? Math.PI * 2 : Math.PI * 1.15;
   const meleeW = Math.min(bandW * 0.78, ((totalArc * R) / Math.max(4, targetCount)) * 0.86);
@@ -2082,7 +2083,7 @@ function placeStonesOnLinearOrDropMesh(
   // Snap each detected stone using normalized 2D->3D correspondence onto the front surface.
   // If a center ray passes straight through a HOLLOW empty stone basket (hits.length === 0),
   // probe the 4 surrounding rim points at radius ~0.48*w to find the metal basket rim Z and seat the stone dead-center inside it!
-  for (const s of stones.slice(0, 64)) {
+  for (const s of stones.slice(0, 300)) {
     const sp = boxSpan(s);
     const nx = (sp.cx - refBox[1]) / refW - 0.5;
     const ny = 0.5 - (sp.cy - refBox[0]) / refH;
@@ -2148,7 +2149,7 @@ function placeStonesOnLinearOrDropMesh(
   // Fallback: if 2D bounding boxes missed thin links on a tennis/line piece, sweep along the primary axis
   if (placed.length === 0 && stones.length > 0) {
     const isHorizontal = size.x >= size.y;
-    const count = Math.min(32, stones.length);
+    const count = Math.min(300, stones.length);
     const span = (isHorizontal ? size.x : size.y) * 0.84;
     const w = Math.min(maxExt * 0.14, (span / Math.max(2, count)) * 0.85);
     const d = w * 0.6;

@@ -203,7 +203,7 @@ export default function RepeatingJewelryStudio({ session }: { session: LabSessio
           1-MOTIF MODULAR {dna.category.toUpperCase()} ENGINE · {dna.unitCount} UNITS · {stoneCount} SEATED GEMSTONES (MILLIMETERS)
         </p>
         <p className="muted tiny" style={{ margin: '0.25rem 0 0' }}>
-          Reconstructs one crisp prong/halo unit and arrays it cleanly around the full 360° collar/wrist curve with articulated links and clasp — zero melted clusters or chain hallucinations.
+          Procedural interpretation of one motif repeated along a wrist or collar curve. This concept is separate from verified photo reconstruction and requires review.
         </p>
       </div>
 

@@ -67,6 +67,7 @@ function makeAudit(
   const rem = s - each * 5;
   const vals = [0, 1, 2, 3, 4].map(i => Math.min(2, each + (i < rem ? 1 : 0)));
   return {
+    hallucinationDetected: false,
     overallSilhouetteMatch: vals[0]!,
     diamondPlacementAccuracy: vals[1]!,
     metalColorFidelity: vals[2]!,
