@@ -71,6 +71,20 @@ export function estimateRingFrame(meshRoot: THREE.Object3D): CanonicalRingFrame 
 
   const { minVec: holeAxis } = symmetricEigen3x3(xx, xy, xz, yy, yz, zz);
 
+  // Enforce deterministic sign for `holeAxis` (mapped to canonical +Z):
+  // - For flat-lay ring photos (finger hole roughly vertical in raw GLB, |holeAxis.y| >= 0.5):
+  //   photo-UP is raw +Y, which must map to canonical -Z (top of screen when viewed from +Y/+Z),
+  //   so ensure holeAxis.y < 0 (prevents tiara / chevron / cluster crowns from flipping upside down!).
+  // - For upright standing ring photos (|holeAxis.y| < 0.5):
+  //   keep the photo's front (+Z or +X) facing canonical +Z toward the viewer camera.
+  if (Math.abs(holeAxis.y) >= 0.5) {
+    if (holeAxis.y > 0) holeAxis.negate();
+  } else if (Math.abs(holeAxis.z) >= 0.25) {
+    if (holeAxis.z < 0) holeAxis.negate();
+  } else if (holeAxis.x < 0) {
+    holeAxis.negate();
+  }
+
   // Build two orthonormal basis vectors (u, v) spanning the ring plane.
   const ref = Math.abs(holeAxis.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
   const u = new THREE.Vector3().crossVectors(ref, holeAxis).normalize();

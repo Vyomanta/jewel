@@ -150,4 +150,53 @@ describe('Gate 3: Canonical ring frame, surface-snapped placement & marketplace 
     expect(floating.gate3Pass).toBe(false);
     expect(floating.floatingStoneIds).toEqual(['G001']);
   });
+
+  it('keeps flat-lay ring crowns upright (raw +Y -> canonical -Z) and places tiara cluster accents with outward yaw', () => {
+    const flatRing = new THREE.Group();
+    // Ring lying flat in the XZ plane (hole along raw Y) with crown protruding toward +X and tiara tip toward raw +Y
+    const band = new THREE.Mesh(new THREE.TorusGeometry(1.0, 0.14, 16, 48));
+    band.rotation.x = Math.PI / 2;
+    flatRing.add(band);
+    const head = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.24, 0.22, 16));
+    head.rotation.z = -Math.PI / 2;
+    head.position.set(1.12, 0, 0);
+    flatRing.add(head);
+    const tiara = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.28, 0.36));
+    tiara.position.set(1.15, 0.22, 0);
+    flatRing.add(tiara);
+    flatRing.updateMatrixWorld(true);
+
+    const rawFrame = estimateRingFrame(flatRing);
+    expect(rawFrame.holeAxis.y).toBeLessThan(0);
+
+    const canonical = new THREE.Group();
+    canonical.add(flatRing);
+    canonical.applyMatrix4(rawFrame.toCanonical);
+    canonical.updateMatrixWorld(true);
+
+    // Tiara tip (which was at raw +Y = +0.22) must map to canonical -Z (top of screen), never inverted (+Z)
+    const tiaraWorld = new THREE.Vector3(1.15, 0.22, 0).applyMatrix4(rawFrame.toCanonical);
+    expect(tiaraWorld.z).toBeLessThan(-0.1);
+
+    const clusterAnalysis: Analysis = {
+      ...sampleAnalysis,
+      title: 'Rose Gold Cluster Ring with Salt and Pepper Diamonds',
+      summary: 'Large center salt-and-pepper diamond with crown tiara accent pear and rounds above it',
+      stones: [
+        { id: 'G001', label: 'Center Salt and Pepper Diamond', role: 'center', cut: 'oval', box: [435, 400, 635, 595], contour: [], dimensionsMm: { length: null, width: null, depth: null }, confidence: 0.95 },
+        { id: 'G002', label: 'Top Pear Diamond', role: 'accent', cut: 'pear', box: [305, 455, 420, 535], contour: [], dimensionsMm: { length: null, width: null, depth: null }, confidence: 0.92 },
+        { id: 'G003', label: 'Upper Left Round', role: 'accent', cut: 'round', box: [375, 400, 445, 465], contour: [], dimensionsMm: { length: null, width: null, depth: null }, confidence: 0.9 },
+        { id: 'G004', label: 'Upper Right Round', role: 'accent', cut: 'round', box: [375, 520, 445, 585], contour: [], dimensionsMm: { length: null, width: null, depth: null }, confidence: 0.9 },
+      ],
+    };
+
+    const canonFrame = estimateRingFrame(canonical);
+    const { placed } = placeStonesOnRingMesh(canonical, canonFrame, clusterAnalysis);
+    expect(placed.length).toBe(4);
+    const center = placed.find(s => s.id === 'G001')!;
+    const topPear = placed.find(s => s.id === 'G002')!;
+    expect(topPear.position[2]).toBeLessThan(center.position[2]);
+    expect(Math.abs(topPear.yawRad ?? 0)).toBeGreaterThan(2.5); // pointed tip aimed toward -Z (~pi)
+    expect(center.color).toBe('#7d8796');
+  });
 });

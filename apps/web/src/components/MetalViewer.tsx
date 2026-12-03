@@ -106,6 +106,10 @@ export default function MetalViewer({url,jobId,session}:{url:string;jobId?:strin
         const canonFrame=estimateJewelryFrame(metalGroup,itemCategory,itemSubType);
         const {placed}=placeStonesOnJewelryMesh(metalGroup,canonFrame,session.analysis);
         setAutoPlaced(placed);
+        const detectedCenter=placed.find(p=>p.role==='center');
+        if(detectedCenter?.color)setCenterColor(detectedCenter.color);
+        const detectedSide=placed.find(p=>p.role!=='center'&&p.color&&p.color!=='#f4fbff');
+        if(detectedSide?.color)setSideColor(detectedSide.color);
       }
       assemblyGroup.userData={physicalScaleKnown:false,units:'normalized largest raw-metal extent',rawMetalCenter:center.toArray(),rawMetalExtent:extent,registration:'auto_canonical_raycast',manufacturingReady:false};
       camera.position.set(1.05,.75,1.45);controls.target.set(0,.05,0);controls.update();
@@ -167,6 +171,9 @@ export default function MetalViewer({url,jobId,session}:{url:string;jobId?:strin
           mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(sideVec,normalVec,tangent));
         }else{
           mesh.quaternion.setFromUnitVectors(upVec,normalVec);
+          if(p.yawRad&&Number.isFinite(p.yawRad)){
+            mesh.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(normalVec,p.yawRad));
+          }
         }
         mesh.userData={stoneId:p.id,stoneRole:p.role,cut,placementBasis:p.placementBasis,facets:'idealized procedural approximation',physicalScaleKnown:false,exportMaterial};
         bindDiamondTracerRenderHook(mesh,tracerMat);

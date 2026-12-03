@@ -176,6 +176,7 @@ function boxSpan(s: Stone): { w: number; h: number; cx: number; cy: number } {
 function guessGemColor(stone: Stone, summary: string): string {
   const txt = `${stone.label} ${summary}`.toLowerCase();
   if (stone.role === 'center' || stone.role === 'accent') {
+    if (/salt[\s-]*and[\s-]*pepper|grey\s*diamond|gray\s*diamond|black\s*diamond/.test(txt)) return '#7d8796';
     if (txt.includes('yellow') || txt.includes('citrine')) return '#ffe478';
     if (txt.includes('pink') || txt.includes('morganite') || txt.includes('tourmaline')) return '#f7a6c4';
     if (txt.includes('emerald') && !txt.includes('emerald cut')) return '#28a866';
@@ -256,6 +257,15 @@ function snapToSurfaceAt(
   };
 }
 
+type CrownBasketHole = {
+  cx: number;
+  cy: number;
+  cz: number;
+  wx: number;
+  wz: number;
+  cellCount: number;
+};
+
 type BasketMeasurement = {
   centerX: number;
   centerZ: number;
@@ -272,6 +282,8 @@ type BasketMeasurement = {
   shankCenterY: number;
   shankOuterRadius: number;
   shankWidthZ: number;
+  /** All enclosed 3D hollow basket openings detected on the crown, sorted largest-first (index 0 = center basket). */
+  crownHoles: CrownBasketHole[];
 };
 
 export type DetectedCavitySeat = {
@@ -458,6 +470,7 @@ function measureRingAndBasket(meshes: THREE.Object3D[], R: number): BasketMeasur
       shankCenterY: 0,
       shankOuterRadius: R,
       shankWidthZ: R * 0.22,
+      crownHoles: [],
     };
   }
 
@@ -500,6 +513,7 @@ function measureRingAndBasket(meshes: THREE.Object3D[], R: number): BasketMeasur
       shankCenterY,
       shankOuterRadius,
       shankWidthZ,
+      crownHoles: [],
     };
   }
 
@@ -523,18 +537,18 @@ function measureRingAndBasket(meshes: THREE.Object3D[], R: number): BasketMeasur
   let innerRadiusZ = Math.max(R * 0.14, ((hMaxZ - hMinZ) / 2) * 0.56);
   let prongTipRadius = (innerRadiusX + innerRadiusZ) / 2;
 
-  // Dynamic 3D Hollow Center Opening Detector (45x45 fine grid):
-  // Scan top-down over the crown bounding box to find the largest contiguous empty void
-  // surrounded by crown metal. Gives exact center, width, length, rim tilt, and outer halo radius.
+  // Dynamic 3D Hollow Crown Basket Detector (41x41 fine grid):
+  // Scan top-down over the crown bounding box to find ALL contiguous empty voids
+  // surrounded by crown metal (index 0 = center basket, index 1.. = cluster/tiara baskets).
   const rc = new THREE.Raycaster();
   const down = new THREE.Vector3(0, -1, 0);
-  const grid = 35;
-  const spanX = Math.max((hMaxX - hMinX) * 0.60, R * 0.36);
-  const spanZ = Math.max((hMaxZ - hMinZ) * 0.60, R * 0.36);
+  const grid = 41;
+  const spanX = Math.max((hMaxX - hMinX) * 0.62, R * 0.40);
+  const spanZ = Math.max((hMaxZ - hMinZ) * 0.62, R * 0.40);
   const stepX = (spanX * 2) / (grid - 1);
   const stepZ = (spanZ * 2) / (grid - 1);
   const startY = maxY + R * 0.6;
-  const crownFloorY = Math.max(shankCenterY + shankOuterRadius * 0.55, basketBaseY - R * 0.08);
+  const crownFloorY = Math.max(shankCenterY + shankOuterRadius * 0.45, basketBaseY - R * 0.12);
   const isMetal = new Uint8Array(grid * grid);
   const hitYs = new Float32Array(grid * grid).fill(NaN);
   const gridOriginX = cx - spanX;
@@ -580,9 +594,9 @@ function measureRingAndBasket(meshes: THREE.Object3D[], R: number): BasketMeasur
     }
   }
 
-  // Find the largest enclosed empty opening (the center gemstone seat!)
+  // Find ALL enclosed hollow basket openings (largest = center seat, others = cluster/tiara baskets)
   const seen = new Uint8Array(grid * grid);
-  let bestHole: number[] = [];
+  const allComponents: number[][] = [];
   for (let idx = 0; idx < grid * grid; idx++) {
     if (isMetal[idx] || exterior[idx] || seen[idx]) continue;
     const comp: number[] = [];
@@ -602,8 +616,39 @@ function measureRingAndBasket(meshes: THREE.Object3D[], R: number): BasketMeasur
         }
       }
     }
-    if (comp.length > bestHole.length) bestHole = comp;
+    if (comp.length >= 3) allComponents.push(comp);
   }
+  allComponents.sort((a, b) => b.length - a.length);
+  const bestHole: number[] = allComponents[0] ?? [];
+  const crownHoles: CrownBasketHole[] = allComponents.map(comp => {
+    let sx = 0, sz = 0, mnX = Infinity, mxX = -Infinity, mnZ = Infinity, mxZ = -Infinity;
+    let rimYSum = 0, rimYCnt = 0;
+    for (const c of comp) {
+      const ciz = Math.floor(c / grid), cix = c % grid;
+      const x = gridOriginX + cix * stepX;
+      const z = gridOriginZ + ciz * stepZ;
+      sx += x; sz += z;
+      if (x < mnX) mnX = x; if (x > mxX) mxX = x;
+      if (z < mnZ) mnZ = z; if (z > mxZ) mxZ = z;
+      for (const [dx, dz] of [[-1, 0], [1, 0], [0, -1], [0, 1]] as const) {
+        const nx = cix + dx, nz = ciz + dz;
+        if (nx < 0 || nx >= grid || nz < 0 || nz >= grid) continue;
+        const ni = nz * grid + nx;
+        if (isMetal[ni] && Number.isFinite(hitYs[ni]!)) {
+          rimYSum += hitYs[ni]!;
+          rimYCnt++;
+        }
+      }
+    }
+    return {
+      cx: (sx / comp.length) * 0.6 + ((mnX + mxX) / 2) * 0.4,
+      cy: rimYCnt > 0 ? rimYSum / rimYCnt : avgTipY,
+      cz: (sz / comp.length) * 0.6 + ((mnZ + mxZ) / 2) * 0.4,
+      wx: mxX - mnX + stepX,
+      wz: mxZ - mnZ + stepZ,
+      cellCount: comp.length,
+    };
+  });
 
   let haloOuterRadiusX = Math.max((hMaxX - hMinX) / 2, innerRadiusX * 1.45);
   let haloOuterRadiusZ = Math.max((hMaxZ - hMinZ) / 2, innerRadiusZ * 1.45);
@@ -744,7 +789,16 @@ function measureRingAndBasket(meshes: THREE.Object3D[], R: number): BasketMeasur
         const a = (szz * sxy - sxz * szy) / det;
         const b = (sxx * szy - sxz * sxy) / det;
         const n = new THREE.Vector3(-a, 1, -b).normalize();
-        if (n.y > 0.72) prongPlaneNormal = [n.x, n.y, n.z];
+        if (n.y > 0.72) {
+          // Cap extreme local basket-wall tilt to <= 22 deg so cluster/tiara overhangs don't tip the center stone sideways
+          const minNy = 0.927;
+          if (n.y < minNy) {
+            const horizLen = Math.hypot(n.x, n.z) || 1;
+            const maxHoriz = Math.sqrt(1 - minNy * minNy);
+            n.set((n.x / horizLen) * maxHoriz, minNy, (n.z / horizLen) * maxHoriz).normalize();
+          }
+          prongPlaneNormal = [n.x, n.y, n.z];
+        }
       }
     }
   }
@@ -767,6 +821,7 @@ function measureRingAndBasket(meshes: THREE.Object3D[], R: number): BasketMeasur
     shankCenterY,
     shankOuterRadius,
     shankWidthZ,
+    crownHoles,
   };
 }
 
@@ -998,17 +1053,30 @@ export function placeStonesOnRingMesh(
 
   // Size center diamond snugly inside the 4 prong tips (zero side gap, never covering the prongs!)
   const isFancyCut = centerStone.cut !== 'round' && centerStone.cut !== 'unknown';
-  const measuredW = Math.min(geom.outerRadius * 2.14, Math.max(geom.innerRadiusX * 2.18, R * 0.28));
-  const measuredL = Math.min(geom.outerRadius * 2.22, Math.max(geom.innerRadiusZ * 2.12, R * 0.28));
-  const centerWidth = isFancyCut ? measuredW : Math.min(geom.outerRadius * 2.18, Math.max(geom.innerRadius * 2.20, R * 0.28));
-  const centerLength = isFancyCut ? measuredL : centerWidth;
+  const centerAspect = centerSpan.h / Math.max(centerSpan.w, 1);
+  const isNearCircular2D = centerAspect >= 0.84 && centerAspect <= 1.18;
+  const maxInnerR = Math.max(geom.innerRadiusX, geom.innerRadiusZ, geom.innerRadius);
+  let centerWidth: number;
+  let centerLength: number;
+  if (!isFancyCut || isNearCircular2D) {
+    // Near-round center stones (round, cushion, near-round oval): anchor to full unobstructed basket diameter
+    // so overhanging adjacent cluster/tiara baskets never squeeze the center stone into a skinny slit.
+    const fullDiam = Math.min(Math.max(geom.outerRadius * 2.26, maxInnerR * 2.24), Math.max(maxInnerR * 2.18, R * 0.28));
+    centerWidth = fullDiam;
+    centerLength = isFancyCut ? fullDiam * Math.min(1.16, Math.max(0.88, centerAspect)) : fullDiam;
+  } else {
+    const measuredW = Math.min(geom.outerRadius * 2.18, Math.max(geom.innerRadiusX * 2.22, maxInnerR * 1.45, R * 0.28));
+    const measuredL = Math.min(geom.outerRadius * 2.26, Math.max(geom.innerRadiusZ * 2.18, maxInnerR * 1.45, R * 0.28));
+    centerWidth = measuredW;
+    centerLength = measuredL;
+  }
   const centerDepth = Math.min(centerWidth, centerLength) * 0.60;
 
   // 1. Seat center stone dead-center inside the 4 measured prong tips, tilted to the exact rim plane normal.
-  //    Only apply yaw for genuinely diagonal/angled settings (> 20°), avoiding tilted-halo XZ parallelogram skew.
+  //    Only apply yaw for genuinely elongated diagonal/angled settings (> 20°).
   const pNorm = new THREE.Vector3(...geom.prongPlaneNormal).normalize();
   const centerPos = new THREE.Vector3(geom.centerX, geom.prongTopY, geom.centerZ).addScaledVector(pNorm, -centerDepth * 0.06);
-  const appliedYaw = isFancyCut && Math.abs(geom.centerYawRad) > 0.35 ? geom.centerYawRad : 0;
+  const appliedYaw = isFancyCut && !isNearCircular2D && Math.abs(geom.centerYawRad) > 0.35 ? geom.centerYawRad : 0;
   placed.push({
     id: centerStone.id,
     role: centerStone.role,
@@ -1353,32 +1421,171 @@ export function placeStonesOnRingMesh(
     placePaveSide(rightPaves, targetRightCount, 1);
   }
 
-  // 5. Accent stones (e.g. inner-band secret diamond or gallery accent — skip if colliding with halo/pavé).
-  accents.forEach((s, i) => {
+  // 5. Accent & Crown-Cluster stones:
+  //    - Inner-band secret diamonds sit on the bottom inner shank.
+  //    - Crown/tiara cluster accent stones (e.g. pear/round crown motif above/around the center stone)
+  //      project from their exact 2D photo layout onto the 3D crown plane, snap 1-to-1 into real
+  //      enclosed 3D cluster prong baskets (`geom.crownHoles.slice(1)`), and rim-probe open outer prongs.
+  const usedCrownHoles = new Set<number>([0]);
+  const clusterU = new THREE.Vector3(1, 0, 0).addScaledVector(pNorm, -pNorm.x).normalize();
+  const clusterV = new THREE.Vector3().crossVectors(pNorm, clusterU).normalize();
+  // Ensure clusterV points toward +Z (photo DOWN -> +Z, photo UP -> -Z)
+  if (clusterV.z < 0) clusterV.negate();
+  const crownDownRay = pNorm.clone().negate().normalize();
+  const refCenterDiam = (centerWidth + centerLength) * 0.5;
+  const DIRECTIONAL_CUTS = new Set(['pear', 'marquise', 'heart', 'oval', 'baguette', 'kite', 'shield', 'trillion']);
+
+  accents.forEach((s) => {
     const sp = boxSpan(s);
-    const w = Math.min(centerWidth * 0.25, Math.max(R * 0.06, centerWidth * (sp.w / centerSpan.w)));
-    const isInner = s.label.toLowerCase().includes('inner') || s.label.toLowerCase().includes('inside');
-    const dir = isInner ? new THREE.Vector3(0, -1, 0) : new THREE.Vector3(i % 2 === 0 ? -0.4 : 0.4, 0.9, 0).normalize();
-    const pos = isInner
-      ? new THREE.Vector3(0, -R * 0.78, 0)
-      : snapToSurface(raycaster, meshes, dir, R, frame.maxExtent, w * 0.2).pos;
+    const isInner = /inner|inside|secret|peekaboo|hidden\s*band/i.test(s.label);
+    if (isInner) {
+      const w = Math.min(centerWidth * 0.25, Math.max(R * 0.06, centerWidth * (sp.w / centerSpan.w)));
+      const pos = new THREE.Vector3(0, -R * 0.78, 0);
+      placed.push({
+        id: s.id,
+        role: s.role,
+        cut: s.cut,
+        position: [pos.x, pos.y, pos.z],
+        normal: [0, 1, 0],
+        width: w,
+        length: w,
+        depth: w * 0.55,
+        surfaceSnapped: false,
+        color: colorFor(s),
+        placementBasis: 'observed',
+      });
+      return;
+    }
+
+    // 2D-guided crown cluster projection (photo UP has smaller cy -> negative relY -> canonical -Z!)
+    const relX = (sp.cx - centerSpan.cx) / Math.max(centerSpan.w, 1);
+    const relY = (sp.cy - centerSpan.cy) / Math.max(centerSpan.h, 1);
+    let w = Math.min(centerWidth * 0.68, Math.max(R * 0.065, centerWidth * (sp.w / Math.max(centerSpan.w, 1)) * 1.06));
+    let l = Math.min(centerLength * 0.78, Math.max(w * 0.85, centerLength * (sp.h / Math.max(centerSpan.h, 1)) * 1.06));
+    if (s.cut === 'round' || s.cut === 'princess' || s.cut === 'asscher') {
+      const dAvg = (w + l) * 0.5;
+      w = dAvg;
+      l = dAvg;
+    }
+    let d = Math.min(w, l) * 0.60;
+
+    const predPos = centerPos
+      .clone()
+      .addScaledVector(clusterU, relX * refCenterDiam * 0.92)
+      .addScaledVector(clusterV, relY * refCenterDiam * 0.92);
+
+    // Try 1-to-1 snapping to an unclaimed real 3D enclosed cluster basket opening first
+    let bestHoleIdx = -1;
+    let bestHoleDist = Math.max(Math.max(w, l) * 1.35, R * 0.16);
+    for (let hi = 1; hi < geom.crownHoles.length; hi++) {
+      if (usedCrownHoles.has(hi)) continue;
+      const hole = geom.crownHoles[hi]!;
+      const dist = Math.hypot(hole.cx - predPos.x, hole.cz - predPos.z);
+      if (dist < bestHoleDist) {
+        bestHoleDist = dist;
+        bestHoleIdx = hi;
+      }
+    }
+
+    let seatPos: THREE.Vector3;
+    let snapped = false;
+
+    if (bestHoleIdx >= 1) {
+      usedCrownHoles.add(bestHoleIdx);
+      const hole = geom.crownHoles[bestHoleIdx]!;
+      // Fit snugly to the real 3D prong basket opening without grazing neighboring baskets
+      const holeW = hole.wx * 1.04;
+      const holeL = hole.wz * 1.04;
+      if (s.cut === 'round' || s.cut === 'princess') {
+        const fitD = Math.min(centerWidth * 0.56, Math.max(w * 0.92, Math.min(holeW, holeL) * 1.15));
+        w = fitD;
+        l = fitD;
+      } else {
+        w = Math.min(centerWidth * 0.64, Math.max(w * 0.94, holeW));
+        l = Math.min(centerLength * 0.74, Math.max(l * 0.94, holeL));
+      }
+      d = Math.min(w, l) * 0.60;
+      seatPos = new THREE.Vector3(hole.cx, hole.cy, hole.cz).addScaledVector(pNorm, d * 0.04);
+      snapped = true;
+    } else {
+      // Open outer prong basket (not flood-fill enclosed): probe 8-point rim ring + center along -pNorm
+      const probeR = Math.max(w, l) * 0.48;
+      const rimHits: THREE.Vector3[] = [];
+      const offsets: Array<[number, number]> = [[0, 0]];
+      for (let k = 0; k < 8; k++) {
+        const a = (k / 8) * Math.PI * 2;
+        offsets.push([Math.cos(a) * probeR, Math.sin(a) * probeR]);
+      }
+      for (const [ox, oz] of offsets) {
+        const samplePt = predPos.clone().addScaledVector(clusterU, ox).addScaledVector(clusterV, oz);
+        const rayStart = samplePt.clone().addScaledVector(pNorm, frame.maxExtent * 0.55);
+        raycaster.set(rayStart, crownDownRay);
+        const hits = raycaster.intersectObjects(meshes, true);
+        if (hits.length > 0 && hits[0]!.point.y >= geom.basketBaseY - R * 0.25) {
+          rimHits.push(hits[0]!.point.clone());
+        }
+      }
+      if (rimHits.length >= 2) {
+        const ys = rimHits.map(pt => pt.y).sort((a, b) => a - b);
+        const rawRimY = ys[Math.floor(ys.length * 0.58)]!;
+        const rimY = Math.min(rawRimY, geom.prongTopY + R * 0.14);
+        seatPos = new THREE.Vector3(predPos.x, rimY, predPos.z).addScaledVector(pNorm, d * 0.08);
+        snapped = true;
+      } else {
+        // Fallback: gently snap to nearest surface along outward direction from ring center
+        const fallbackDir = predPos.clone().sub(shankCenter).normalize();
+        const snap = snapToSurfaceAt(raycaster, meshes, fallbackDir, shankCenter, geom.shankOuterRadius, frame.maxExtent, -d * 0.06);
+        seatPos = snap.pos;
+        snapped = snap.snapped;
+      }
+    }
+
+    // Gently resolve grazing contact with already-placed cluster/center stones along the crown plane
+    // instead of dropping genuine outer tiara/cluster stones!
+    for (let pass = 0; pass < 3; pass++) {
+      for (const existing of placed) {
+        const dx = seatPos.x - existing.position[0];
+        const dz = seatPos.z - existing.position[2];
+        const horizDist = Math.hypot(dx, dz);
+        const minHoriz = (Math.min(w, l) + Math.min(existing.width, existing.length)) * 0.50;
+        if (horizDist < minHoriz && horizDist > 1e-5) {
+          const push = (minHoriz - horizDist) + 0.002;
+          seatPos.x += (dx / horizDist) * push;
+          seatPos.z += (dz / horizDist) * push;
+        }
+      }
+    }
+
+    // Reject only if still severely overlapping on top of an existing stone
     const collides = placed.some(
       existing =>
-        Math.hypot(existing.position[0] - pos.x, existing.position[1] - pos.y, existing.position[2] - pos.z) <
-        (w + existing.width) * 0.85,
+        Math.hypot(existing.position[0] - seatPos.x, existing.position[1] - seatPos.y, existing.position[2] - seatPos.z) <
+        (Math.min(w, l) + Math.min(existing.width, existing.length)) * 0.36,
     );
     if (collides) return;
+
+    // Point directional cuts (pear/marquise/oval/heart) radially outward from the center stone (e.g., tiara pear pointing UP!)
+    let yawRad = 0;
+    if (DIRECTIONAL_CUTS.has(s.cut)) {
+      const dx = seatPos.x - centerPos.x;
+      const dz = seatPos.z - centerPos.z;
+      if (Math.hypot(dx, dz) > 1e-4) {
+        yawRad = Math.atan2(dx, dz);
+      }
+    }
+
     placed.push({
       id: s.id,
       role: s.role,
       cut: s.cut,
-      position: [pos.x, pos.y, pos.z],
-      normal: isInner ? [0, 1, 0] : [dir.x, dir.y, dir.z],
+      position: [seatPos.x, seatPos.y, seatPos.z],
+      normal: [pNorm.x, pNorm.y, pNorm.z],
+      yawRad,
       width: w,
-      length: w,
-      depth: w * 0.55,
-      surfaceSnapped: !isInner,
-      color: guessGemColor(s, analysis.summary),
+      length: l,
+      depth: d,
+      surfaceSnapped: snapped,
+      color: colorFor(s),
       placementBasis: 'observed',
     });
   });
