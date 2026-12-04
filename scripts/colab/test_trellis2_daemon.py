@@ -181,21 +181,65 @@ class TestTrellis2Daemon(unittest.TestCase):
         gpu = SimpleNamespace(total_memory=22 * 1024**3, name="mock L4")
         torch = SimpleNamespace(cuda=SimpleNamespace(get_device_properties=lambda _: gpu))
         pool = Mock(host_ram_gib=52.0)
+        pool.get_sam2.return_value = None
+        pool.cutout.return_value = daemon.Image.new("RGBA", (64, 64), (200, 200, 200, 255))
         models_called: list[str] = []
 
-        def fake_local(_pool, _photo, _job, _prompt, _seed, _cb, model_id=daemon.BASE_FLUX_MODEL):
+        def fake_flux(_pool, _photo, _prompt, model_id, _seed, _cb, stone_mask=None):
             models_called.append(model_id)
-            return photo, "local_base", 0.0
+            return photo, "full_frame_base", 0.0
+
+        def fake_post(payload, timeout=120):
+            if payload.get("action") == "verify_pixel_mask":
+                return {"ok": True, "verdict": {"pass": True, "totalScore": 10, "defects": []}}
+            return {"ok": True}
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(daemon, "Path", return_value=Path(tmp)), \
-             patch.dict("sys.modules", {"torch": torch}), patch.object(daemon, "post_api"), \
-             patch.object(daemon, "run_local_correction", side_effect=fake_local), \
-             patch.object(daemon, "run_flux_edit", return_value=(photo, "global", 0.0)), \
-             patch.object(daemon, "verify_candidate", return_value={"pass": False, "totalScore": 4, "defects": ["test stop"]}):
+             patch.dict("sys.modules", {"torch": torch}), patch.object(daemon, "post_api", side_effect=fake_post), \
+             patch.object(daemon, "run_flux_edit", side_effect=fake_flux) as flux_mock, \
+             patch.object(daemon, "verify_candidate", return_value={"pass": False, "totalScore": 4, "diamondsRemoved": 0, "defects": ["test stop"]}):
             with self.assertRaisesRegex(RuntimeError, "test stop"):
                 daemon.process_job(pool, job)
-        self.assertGreaterEqual(len(models_called), 1)
+        self.assertEqual(len(models_called), 5)
         self.assertEqual(models_called[0], daemon.BASE_FLUX_MODEL)
+        # Attempt 1 runs clean full-frame FLUX (no stone_mask composite pasting diamonds back)
+        self.assertIsNone(flux_mock.call_args_list[0].kwargs.get("stone_mask"))
+
+    def test_pixel_mask_gate_iterates_with_expert_added_boxes(self) -> None:
+        photo = daemon.Image.new("RGB", (100, 100), "white")
+        job = {
+            "id": "job-mask",
+            "leaseId": "lease-mask",
+            "stones": [{"id": "G001", "box": [200, 200, 400, 400], "contour": []}],
+        }
+        pool = Mock()
+        pool.get_sam2.return_value = None
+        pool.cutout.return_value = daemon.Image.new("RGBA", (100, 100), (200, 180, 140, 255))
+        calls = {"n": 0}
+
+        def fake_post(payload, timeout=100):
+            if payload.get("action") == "verify_pixel_mask":
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    return {
+                        "ok": True,
+                        "verdict": {
+                            "pass": False,
+                            "totalScore": 6,
+                            "defects": ["Missed right shoulder stone"],
+                            "additionalStoneBoxes": [[500, 600, 700, 800]],
+                            "dilatePx": 1,
+                        },
+                    }
+                return {"ok": True, "verdict": {"pass": True, "totalScore": 10, "defects": []}}
+            return {"ok": True}
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(daemon, "post_api", side_effect=fake_post):
+            mask_img, report = daemon.run_pixel_mask_gate(pool, photo, job, Path(tmp), lambda _: None)
+        self.assertIsNotNone(mask_img)
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual(report["stoneCount"], 2)
+        self.assertTrue(report["history"][-1]["pass"])
 
     def test_local_flux_composite_resizes_mismatched_output_dimensions(self) -> None:
         cutout = daemon.Image.new("RGBA", (100, 80))

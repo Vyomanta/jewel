@@ -26,15 +26,16 @@ export async function auditColabSemimount(job: Job, session: LabSession, payload
   if (!digest || (payload.sha256 && payload.sha256 !== digest))
     throw new HttpError('Missing semi-mount image or mismatched checksum.', 400);
   const sameImage = previous?.inputHash === digest;
-  const repaired = job.residualRepair?.status==='passed' && previous?.attempt===4 && previous.status==='passed';
+  const repaired = job.residualRepair?.status==='passed' && (previous?.attempt ?? 0) >= 4 && previous?.status==='passed';
   const manuallyApproved = Boolean(
     job.manualSemimountApproval &&
     previous?.status === 'passed' &&
     previous.inputHash === job.manualSemimountApproval.inputHash,
   );
   const preApproved = repaired || manuallyApproved;
-  const attempt = repaired ? 4 : manuallyApproved ? previous!.attempt : sameImage ? previous.attempt : (previous?.attempt ?? 0) + 1;
-  if (attempt > 3 && !preApproved) throw new HttpError('Step 3 reached its three-image limit.', 409);
+  const maxAttempts = 5;
+  const attempt = repaired ? previous!.attempt : manuallyApproved ? previous!.attempt : sameImage ? previous.attempt : (previous?.attempt ?? 0) + 1;
+  if (attempt > maxAttempts && !preApproved) throw new HttpError('Gate 2 reached its five-image limit.', 409);
   const verdictFile = `gate1-verify-${job.id}-${attempt}.json`;
   const manualVerdict = (): SemimountVerificationResult => ({
     pass: true,
@@ -85,11 +86,11 @@ export async function auditColabSemimount(job: Job, session: LabSession, payload
   await writeSessionFile(session.id, proof, image, 'image/png');
   const original = await primaryEvidence(session, await readSessionFile(session.id, 'reference.png'));
   // Keep proof even if the provider or gateway fails after the upload.
-  const gate = {stage:'semimount' as const, status:'checking' as const, attempt, maxAttempts:3, score:null,
+  const gate = {stage:'semimount' as const, status:'checking' as const, attempt, maxAttempts, score:null,
     defects:[], inputHash:digest, checkedAt:new Date().toISOString(), proofUrl:assetUrl(session.id, proof)};
   job.semimountGeneration = {attempt:payload.generationAttempt ?? attempt, prompt};
   job.gates = {...job.gates, semimount:gate};
-  job.stage = `Checking semi-mount image ${attempt}/3`;
+  job.stage = `Gate 2: checking metal-only image ${attempt}/${maxAttempts}`;
   await saveJob(job);
   await Promise.all(parts.map(key => deleteStoreFile(key).catch(() => {})));
 

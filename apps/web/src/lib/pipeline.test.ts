@@ -21,6 +21,10 @@ describe('stage acceptance cannot be replaced by a high score',()=>{
     expect(evaluateStageVerdict({...verdict,checks:verdict.checks.map((c,i)=>({...c,score:i===0?0:2}))}).pass).toBe(false);
     // Clean 9/10 with minor non-hallucination observation passes
     expect(evaluateStageVerdict({...verdict,checks:verdict.checks.map((c,i)=>({...c,score:i===0?1:2})),defects:['Minor shadow softness']}).pass).toBe(true);
+    // Gate 3 (TRELLIS 3D metal) requires >= 9/10: rejects 8/10, passes 9/10
+    const score8 = {...verdict,checks:verdict.checks.map((c,i)=>({...c,score:i<2?1:2}))};
+    expect(evaluateStageVerdict(score8, 9)).toEqual({totalScore:8,pass:false});
+    expect(evaluateStageVerdict({...verdict,checks:verdict.checks.map((c,i)=>({...c,score:i===0?1:2}))}, 9)).toEqual({totalScore:9,pass:true});
   });
   it('rejects deformed heads, leftover stones, and hallucinations while passing clean 9/10 semi-mounts',()=>{
     const v={hallucinationDetected:false,diamondsRemoved:2,metalColorMatch:2,headAndProngFidelity:1,shankAndHoleIntact:2,backgroundClean:2,defects:['Deformed head with circular openings'],refinedFluxPrompt:null};

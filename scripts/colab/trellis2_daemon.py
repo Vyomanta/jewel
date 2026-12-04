@@ -44,8 +44,12 @@ if "/content/TRELLIS.2" not in sys.path:
     sys.path.insert(0, "/content/TRELLIS.2")
 
 from trellis2_conditioning import (  # noqa: E402
+    box_norm_to_xyxy,
     center_pad_rgba,
     crop_primary_item,
+    dilate_mask,
+    erode_mask_for_prongs,
+    render_pixel_mask_overlay,
     rescue_blurry_ring_alpha,
     select_trellis2_pipeline_type,
     strip_bottom_drop_shadow,
@@ -242,6 +246,8 @@ class WarmModelPool:
         self.flux_pipes: dict[str, Any] = {}
         self.flux_offloaded: dict[str, bool] = {}
         self.trellis_pipe: Any = None
+        self.sam2_predictor: Any = None
+        self.sam2_unavailable: bool = False
         self.rembg_session: Any = None
         self.active_gpu_model: str | None = None
         self.host_ram_gib: float = get_host_ram_gib()
@@ -255,6 +261,11 @@ class WarmModelPool:
         if self.trellis_pipe is not None and self.active_gpu_model == "trellis2":
             try:
                 self.trellis_pipe.cpu()
+            except Exception:
+                pass
+        if self.sam2_predictor is not None and self.active_gpu_model == "sam2":
+            try:
+                self.sam2_predictor.model.to("cpu")
             except Exception:
                 pass
         for mid, pipe in self.flux_pipes.items():
@@ -271,6 +282,31 @@ class WarmModelPool:
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+
+    def get_sam2(self, save_stage) -> Any:
+        if self.sam2_unavailable:
+            return None
+        try:
+            import torch
+            from sam2.sam2_image_predictor import SAM2ImagePredictor  # type: ignore
+        except Exception:
+            self.sam2_unavailable = True
+            return None
+        self._free_gpu()
+        if self.sam2_predictor is None:
+            try:
+                save_stage("Gate 1: loading SAM 2 pixel segmentation model (one-time)...")
+                self.sam2_predictor = SAM2ImagePredictor.from_pretrained("facebook/sam2.1-hiera-small")
+            except Exception as exc:
+                print(f"  [SAM2 WARN] SAM 2 unavailable ({exc}); falling back to polygon contours.", flush=True)
+                self.sam2_unavailable = True
+                return None
+        try:
+            self.sam2_predictor.model.to("cuda" if torch.cuda.is_available() else "cpu")
+            self.active_gpu_model = "sam2"
+        except Exception:
+            pass
+        return self.sam2_predictor
 
     def get_rembg_session(self) -> Any:
         if self.rembg_session is None:
@@ -526,11 +562,196 @@ def run_flux_edit(
     return edited, flux_mode, swap_s
 
 
-def run_local_correction(pool, full_photo, job, prompt, seed, save_stage, model_id=BASE_FLUX_MODEL):
-    """Guide FLUX with the detected stone interiors. Only the generated image is sent for approval."""
+def build_pixel_stone_mask(
+    pool: WarmModelPool,
+    photo_rgb: Image.Image,
+    stones: list[dict[str, Any]],
+    erode_px: int = 1,
+    dilate_px: int = 0,
+    exclude_boxes: list[list[float]] | None = None,
+    save_stage=None,
+) -> tuple[Any, str]:
+    """Produce a pixel-exact uint8 gemstone mask (255=stone) via SAM 2 with safe polygon fallback."""
+    import numpy as np
+
+    w, h = photo_rgb.size
+    if not stones:
+        return np.zeros((h, w), dtype=np.uint8), "zero_stones"
+
+    predictor = pool.get_sam2(save_stage or (lambda _: None)) if pool is not None and hasattr(pool, "get_sam2") else None
+    mask_source = "polygon_fallback"
+    if predictor is not None:
+        try:
+            import torch
+
+            np_rgb = np.asarray(photo_rgb.convert("RGB"), dtype=np.uint8)
+            combined = np.zeros((h, w), dtype=np.uint8)
+            use_bf16 = torch.cuda.is_available() and torch.cuda.get_device_capability(0)[0] >= 8
+            ctx = torch.autocast("cuda", dtype=torch.bfloat16) if use_bf16 else torch.inference_mode()
+            with torch.inference_mode(), ctx:
+                predictor.set_image(np_rgb)
+                for stone in stones:
+                    box = stone.get("box")
+                    if not isinstance(box, (list, tuple)) or len(box) != 4:
+                        continue
+                    x0, y0, x1, y1 = box_norm_to_xyxy(list(box), w, h)
+                    box_arr = np.array([x0, y0, x1, y1], dtype=np.float32)
+                    center_pt = np.array([[(x0 + x1) / 2.0, (y0 + y1) / 2.0]], dtype=np.float32)
+                    center_lbl = np.array([1], dtype=np.int32)
+                    masks, scores, _ = predictor.predict(
+                        point_coords=center_pt,
+                        point_labels=center_lbl,
+                        box=box_arr,
+                        multimask_output=True,
+                    )
+                    best = (masks[int(np.argmax(scores))] > 0).astype(np.uint8) * 255
+                    # Clip to slightly padded box so SAM 2 never accidentally swallows adjacent metal shank
+                    bw, bh = max(2, x1 - x0), max(2, y1 - y0)
+                    px0, py0 = max(0, x0 - int(bw * 0.14)), max(0, y0 - int(bh * 0.14))
+                    px1, py1 = min(w, x1 + int(bw * 0.14)), min(h, y1 + int(bh * 0.14))
+                    clipped = np.zeros_like(best)
+                    clipped[py0:py1, px0:px1] = best[py0:py1, px0:px1]
+                    combined = np.maximum(combined, clipped)
+            if np.any(combined > 0):
+                mask = combined
+                mask_source = "sam2:facebook/sam2.1-hiera-small"
+            else:
+                mask = polygon_stone_mask(stones, w, h, mask_inset=0.04)
+        except Exception as exc:
+            print(f"  [SAM2 WARN] SAM 2 inference fell back to polygons: {exc}", flush=True)
+            mask = polygon_stone_mask(stones, w, h, mask_inset=0.04)
+    else:
+        mask = polygon_stone_mask(stones, w, h, mask_inset=0.04)
+
+    if erode_px > 0:
+        mask = erode_mask_for_prongs(mask, radius_px=erode_px)
+    if dilate_px > 0:
+        mask = dilate_mask(mask, radius_px=dilate_px)
+    if exclude_boxes:
+        for ebox in exclude_boxes:
+            if isinstance(ebox, (list, tuple)) and len(ebox) == 4:
+                ex0, ey0, ex1, ey1 = box_norm_to_xyxy(list(ebox), w, h)
+                mask[ey0:ey1, ex0:ex1] = 0
+    return mask, mask_source
+
+
+def run_pixel_mask_gate(
+    pool: WarmModelPool,
+    raw_original: Image.Image,
+    job: dict[str, Any],
+    work: Path,
+    save_stage,
+) -> tuple[Image.Image | None, dict[str, Any]]:
+    """Gate 1 (Colab): SAM 2 pixel-level stone/metal masking + expert refinement loop (up to 3 rounds)."""
+    import numpy as np
+
+    job_id = str(job["id"])
+    lease_id = str(job["leaseId"])
+    stones = list(job.get("stones") or [])
+    erode_px = 1
+    dilate_px = 0
+    exclude_boxes: list[list[float]] = []
+
+    photo_rgb = raw_original.convert("RGB")
+    photo_rgb.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+    cutout_alpha: np.ndarray | None = None
+    try:
+        cutout_img = pool.cutout(photo_rgb)
+        if cutout_img is not None and hasattr(cutout_img, "getchannel"):
+            cutout_alpha = np.asarray(cutout_img.getchannel("A"), dtype=np.uint8)
+    except Exception:
+        cutout_alpha = None
+
+    final_mask: np.ndarray | None = None
+    mask_source = "none"
+    history: list[dict[str, Any]] = []
+
+    for m_idx in range(3):
+        save_stage(f"Gate 1: pixel-level SAM 2 masking ({len(stones)} stones, pass {m_idx + 1}/3)...")
+        mask_arr, mask_source = build_pixel_stone_mask(
+            pool,
+            photo_rgb,
+            stones,
+            erode_px=erode_px,
+            dilate_px=dilate_px,
+            exclude_boxes=exclude_boxes,
+            save_stage=save_stage,
+        )
+        final_mask = mask_arr
+        overlay = render_pixel_mask_overlay(photo_rgb, mask_arr, cutout_alpha)
+        overlay_path = work / f"pixel-mask-proof-{m_idx + 1}.png"
+        overlay.save(overlay_path)
+
+        buf = io.BytesIO()
+        overlay.save(buf, format="PNG", optimize=True)
+        payload = {
+            "action": "verify_pixel_mask",
+            "jobId": job_id,
+            "leaseId": lease_id,
+            "processed": base64.b64encode(buf.getvalue()).decode("ascii"),
+            "sha256": hashlib.sha256(buf.getvalue()).hexdigest(),
+            "generationAttempt": m_idx + 1,
+            "report": {"maskSource": mask_source, "stoneCount": len(stones), "erodePx": erode_px, "dilatePx": dilate_px},
+        }
+        verdict: dict[str, Any] = {}
+        try:
+            for retry in range(2):
+                try:
+                    verdict = (post_api(payload, timeout=100) or {}).get("verdict") or {}
+                    break
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 400 and "Invalid bridge fields" in str(exc):
+                        # Older server without verify_pixel_mask; proceed cleanly with SAM 2 mask.
+                        return Image.fromarray(final_mask, mode="L"), {"maskSource": mask_source, "skipped": True}
+                    if retry or exc.code not in (429, 500, 502, 503, 504):
+                        raise
+                    time.sleep(4)
+        except Exception as exc:
+            print(f"  [GATE 1 WARN] Pixel-mask expert unavailable ({exc}); proceeding with SAM 2 mask.", flush=True)
+            break
+
+        score = int(verdict.get("totalScore", 0))
+        passed = bool(verdict.get("pass", False))
+        history.append({"attempt": m_idx + 1, "score": score, "pass": passed, "defects": verdict.get("defects", [])})
+        save_stage(f"Gate 1 pixel-mask expert {m_idx + 1}/3: {score}/10 (pass={passed})")
+        if passed:
+            break
+
+        added = verdict.get("additionalStoneBoxes") or []
+        for idx_a, abox in enumerate(added):
+            if isinstance(abox, (list, tuple)) and len(abox) == 4:
+                stones.append({"id": f"M{m_idx + 1}_{idx_a + 1}", "box": [float(v) for v in abox], "contour": []})
+        excl = verdict.get("excludeBoxes") or []
+        for ebox in excl:
+            if isinstance(ebox, (list, tuple)) and len(ebox) == 4:
+                exclude_boxes.append([float(v) for v in ebox])
+        if isinstance(verdict.get("erodePx"), (int, float)) and int(verdict["erodePx"]) > 0:
+            erode_px = min(4, erode_px + int(verdict["erodePx"]))
+        if isinstance(verdict.get("dilatePx"), (int, float)) and int(verdict["dilatePx"]) > 0:
+            dilate_px = min(4, dilate_px + int(verdict["dilatePx"]))
+
+    # Free SAM 2 off GPU before FLUX loads
+    if pool is not None and hasattr(pool, "offload_all"):
+        pool.offload_all()
+
+    mask_img = Image.fromarray(final_mask, mode="L") if final_mask is not None and np.any(final_mask > 0) else None
+    return mask_img, {"maskSource": mask_source, "stoneCount": len(stones), "history": history}
+
+
+def run_local_correction(
+    pool,
+    full_photo,
+    job,
+    prompt,
+    seed,
+    save_stage,
+    model_id=BASE_FLUX_MODEL,
+    custom_mask: Image.Image | None = None,
+):
+    """Guide FLUX with pixel-exact SAM 2 or detected stone interiors. Only the generated image is sent for approval."""
     stones = job.get("stones") or []
-    mask = None
-    if stones:
+    mask = custom_mask
+    if mask is None and stones:
         # Use the detected ellipse if an outline has drifted outside its stone box.
         regions = []
         for stone in stones:
@@ -544,9 +765,11 @@ def run_local_correction(pool, full_photo, job, prompt, seed, save_stage, model_
     crop = job.get("primaryCropBox")
     if crop:
         photo = crop_primary_item(photo, crop)
-        if mask is not None:
+        if mask is not None and custom_mask is None:
             mask = crop_primary_item(mask, crop)
     if mask is not None:
+        if mask.size != photo.size:
+            mask = mask.resize(photo.size, Image.Resampling.NEAREST)
         prompt = ("The subdued stone interiors mark the editing regions. Render the visible metal rims and prongs "
                   "around empty seats in their original locations. " + prompt)
     return run_flux_edit(pool, photo, prompt, model_id, seed, save_stage, stone_mask=mask)
@@ -701,7 +924,13 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
         "category": item_category,
     }
 
-    # --- Gate 1: Fast-first FLUX.2-klein-4B (direct GPU on L4) + live Vision verify + surgical retry ---
+    # --- Gate 1 (Colab): Pixel-level SAM 2 stone & metal masking + expert refinement ---
+    sam2_mask_img: Image.Image | None = None
+    if job.get("generateOpenSourceSemimount") and not job.get("resumeSemimountAttempt"):
+        sam2_mask_img, mask_report = run_pixel_mask_gate(pool, raw_original, job, work, save_stage)
+        report["pixelMaskGate"] = mask_report
+
+    # --- Gate 2: FLUX.2 metal-only generation + expert refinement loop (up to 5 iterations) ---
     if job.get("generateOpenSourceSemimount"):
         t_sm = time.perf_counter()
         cur_prompt = job.get("semimountPrompt") or (
@@ -715,8 +944,9 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
         gate1_history: list[dict[str, Any]] = []
         flux_swap_total = 0.0
         last_flux_mode = "direct_cuda"
+        use_masked_next = False
 
-        resume = job.get("resumeSemimountAttempt", 1)
+        resume = int(job.get("resumeSemimountAttempt") or 1)
         if job.get("resumeSemimountAttempt"):
             gate = (job.get("gates") or {}).get("semimount") or {}
             current = job.get("semimountGeneration") or {}
@@ -727,7 +957,8 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
             requested_flux == BASE_FLUX_MODEL
             or len(job.get("stones") or []) >= 8
         )
-        for g1_idx in range(resume - 1, 3):
+        max_flux_attempts = 3 if job.get("resumeSemimountAttempt") == 3 else 5
+        for g1_idx in range(resume - 1, max_flux_attempts):
             model_to_use = (BASE_FLUX_MODEL if prefer_base_first else FAST_FLUX_MODEL) if g1_idx == 0 else BASE_FLUX_MODEL
             cand_path = work / f"semimount-attempt-{g1_idx + 1}.png"
             cached = None
@@ -735,25 +966,33 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
                 cached = resume_candidate(job, cand_path)
             try:
                 if cached is not None:
-                    save_stage(f"Resuming Step 3 with saved candidate {g1_idx + 1}...")
+                    save_stage(f"Resuming Gate 2 with saved candidate {g1_idx + 1}...")
                     cand, flux_mode, swap_s = cached, "saved_candidate", 0.0
                     if g1_idx == 2:
                         model_to_use = "saved-third-candidate"
-                elif g1_idx == 2 or (g1_idx == 0 and job.get("stones")):
-                    save_stage("Step 3: editing the detected stone regions on Colab L4...")
+                elif job.get("resumeSemimountAttempt") == 3 and g1_idx == 2:
+                    save_stage("Gate 2: editing detected stone regions on Colab L4...")
                     cand, flux_mode, swap_s = run_local_correction(
                         pool, full_photo, job, cur_prompt, int(job.get("seed", 42)) + g1_idx * 73, save_stage, model_to_use)
+                elif use_masked_next and sam2_mask_img is not None:
+                    import numpy as np
+                    dilated = Image.fromarray(dilate_mask(np.asarray(sam2_mask_img, dtype=np.uint8), radius_px=3), mode="L")
+                    save_stage(f"Gate 2: SAM 2 pixel-masked FLUX pass {g1_idx + 1}/{max_flux_attempts} (preserving metal)...")
+                    cand, flux_mode, swap_s = run_local_correction(
+                        pool, raw_original, job, cur_prompt, int(job.get("seed", 42)) + g1_idx * 73, save_stage, model_to_use, custom_mask=dilated)
                 else:
-                    cand, flux_mode, swap_s = run_flux_edit(pool, raw_original, cur_prompt, model_to_use, int(job.get("seed", 42)) + g1_idx * 73, save_stage)
+                    save_stage(f"Gate 2: full-frame FLUX metal-only pass {g1_idx + 1}/{max_flux_attempts}...")
+                    cand, flux_mode, swap_s = run_flux_edit(
+                        pool, raw_original, cur_prompt, model_to_use, int(job.get("seed", 42)) + g1_idx * 73, save_stage)
                 flux_swap_total += swap_s
                 last_flux_mode = flux_mode
                 if cached is None:
                     cand.save(cand_path)
             except Exception as generation_error:
-                if g1_idx == 2:
-                    raise RuntimeError(f"Step 3 could not generate candidate 3 on Colab: {generation_error}") from generation_error
-                gate1_history.append({"attempt":g1_idx+1,"generationError":str(generation_error)[:500]})
-                save_stage(f"Step 3 generation attempt {g1_idx+1} failed; trying the next generator...")
+                if g1_idx + 1 >= max_flux_attempts:
+                    raise RuntimeError(f"Gate 2 could not generate candidate {g1_idx + 1} on Colab: {generation_error}") from generation_error
+                gate1_history.append({"attempt": g1_idx + 1, "generationError": str(generation_error)[:500]})
+                save_stage(f"Gate 2 generation attempt {g1_idx + 1} failed; trying next pass...")
                 continue
             try:
                 verdict = verify_candidate(job_id, lease_id, cand_path.read_bytes(), cur_prompt, g1_idx + 1)
@@ -770,14 +1009,19 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
                 if passed and score > best_score:
                     best_score = score
                     best_semi = cand
-                save_stage(f"Gate 1 audit attempt {g1_idx + 1}: {score}/10 (pass={passed})")
+                save_stage(f"Gate 2 expert verdict {g1_idx + 1}/{max_flux_attempts}: {score}/10 (pass={passed})")
                 if passed and score >= 8:
                     break
+                # Only switch to SAM 2 metal-preserving composite when diamonds are already gone/mostly gone
+                # and metal geometry/prongs drifted — never paste back unremoved diamonds!
+                stones_cleared = int(verdict.get("diamondsRemoved", 0)) >= 1
+                metal_drifted = int(verdict.get("headAndProngFidelity", 2)) < 2 or int(verdict.get("shankAndHoleIntact", 2)) < 2
+                use_masked_next = bool(stones_cleared and metal_drifted and not use_masked_next and sam2_mask_img is not None)
                 refined = verdict.get("refinedFluxPrompt")
-                if refined and isinstance(refined, str) and len(refined.strip()) >= 30 and g1_idx < 2:
+                if refined and isinstance(refined, str) and len(refined.strip()) >= 30 and g1_idx + 1 < max_flux_attempts:
                     cur_prompt = refined.strip()
             except Exception as v_exc:
-                raise RuntimeError(f"Step 3 verification unavailable; 3D generation blocked: {v_exc}") from v_exc
+                raise RuntimeError(f"Gate 2 verification unavailable; 3D generation blocked: {v_exc}") from v_exc
 
         if best_semi is None:
             defects = "; ".join(gate1_history[-1].get("defects", [])) if gate1_history else "No passing verdict"
@@ -801,17 +1045,17 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
     clean_rgba = pool.prepare_clean_rgba(original)
     clean_rgba.save(work / "processed-0.png")
 
-    # --- Gate 2: Warm TRELLIS.2-4B + crash-isolated PBR GLB bake ---
+    # --- Gate 3: Warm TRELLIS.2-4B + crash-isolated PBR GLB bake + 9/10 3D Expert ---
     glb_path = work / "metal.glb"
     seed = int(job.get("seed", 42))
-    max_attempts = 3
+    max_attempts = 4
     gate2_result: dict[str, Any] = {}
 
     for attempt in range(max_attempts):
         attempt_seed = seed + attempt * 101
         pipe, t2_swap_s = pool.get_trellis2(str(job.get("modelId") or DEFAULT_TRELLIS_MODEL), save_stage)
         report["trellisSwapSeconds"] = t2_swap_s
-        save_stage(f"Warm TRELLIS.2 ({requested_pipe}) inference (attempt {attempt + 1}/{max_attempts})...")
+        save_stage(f"Gate 3: TRELLIS.2 ({requested_pipe}) 3D build (attempt {attempt + 1}/{max_attempts})...")
         t_inf = time.perf_counter()
         with torch.inference_mode():
             mesh = pipe.run(clean_rgba, seed=attempt_seed, pipeline_type=requested_pipe, preprocess_image=False)[0]
@@ -822,7 +1066,7 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
         pool.offload_all()
         mesh.simplify(16777216)
         t_post = time.perf_counter()
-        save_stage("Baking PBR GLB (crash-isolated subprocess)...")
+        save_stage("Gate 3: baking PBR GLB mesh (crash-isolated subprocess)...")
         fb = bake_glb_isolated(mesh, work, glb_path, int(job.get("decimationTarget", 60000)), int(job.get("textureSize", 1024)), save_stage)
         del mesh
         gc.collect()
@@ -831,34 +1075,49 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
         report["postprocessSeconds"] = round(time.perf_counter() - t_post, 2)
 
         gate2_result = validate_jewelry_mesh_integrity(glb_path, category=item_category, sub_type=item_subtype, shank_style=str(job.get("shankStyle") or ""))
-        save_stage("Step 4: inspecting actual metal from four angles with Vision + geometry...")
+        save_stage(f"Gate 3: 9/10 expert inspecting 3D metal from four angles ({attempt + 1}/{max_attempts})...")
         proof = render_metal_contact_sheet(glb_path, work / f"metal-proof-{attempt + 1}.png")
         mesh_sha = hashlib.sha256(glb_path.read_bytes()).hexdigest()
-        metal_verdict = post_api({"action": "verify_metal_3d", "jobId": job_id, "leaseId": lease_id,
-            "sha256": mesh_sha, "render": base64.b64encode(proof.read_bytes()).decode("ascii"), "report": gate2_result}, timeout=100).get("verdict") or {}
+        metal_payload = {
+            "action": "verify_metal_3d",
+            "jobId": job_id,
+            "leaseId": lease_id,
+            "sha256": mesh_sha,
+            "render": base64.b64encode(proof.read_bytes()).decode("ascii"),
+            "report": gate2_result,
+        }
+        metal_verdict: dict[str, Any] = {}
+        for v_retry in range(2):
+            try:
+                metal_verdict = post_api(metal_payload, timeout=110).get("verdict") or {}
+                break
+            except urllib.error.HTTPError as exc:
+                if v_retry or exc.code not in (429, 500, 502, 503, 504):
+                    raise
+                time.sleep(5)
         report.setdefault("metalAttempts", []).append({"attempt":attempt+1,"seed":attempt_seed,"inferenceSeconds":report["inferenceSeconds"],"postprocessSeconds":report["postprocessSeconds"],"integrity":gate2_result,"vision":metal_verdict})
         if gate2_result["pass"] and metal_verdict.get("pass"):
             break
         if attempt + 1 >= max_attempts:
-            raise RuntimeError("Step 4 rejected metal after three attempts: " + "; ".join(gate2_result["defects"] + metal_verdict.get("defects", [])))
+            raise RuntimeError(f"Gate 3 rejected 3D metal after {max_attempts} attempts (requires 9/10): " + "; ".join(gate2_result["defects"] + metal_verdict.get("defects", [])))
         if metal_verdict.get("retryStage") in ("needs_input", "analysis"):
-            raise RuntimeError("Step 4 requires better source evidence or corrected analysis: " + str(metal_verdict.get("correction", "")))
+            raise RuntimeError("Gate 3 requires better source evidence or corrected analysis: " + str(metal_verdict.get("correction", "")))
         if metal_verdict.get("retryStage") == "semimount":
-            save_stage("Step 4 diagnosis: correcting upstream semi-mount against the original photo...")
+            save_stage("Gate 3 diagnosis: regenerating improved FLUX metal image before retrying TRELLIS.2...")
             correction = str(metal_verdict.get("correction") or "Preserve original settings and open baskets")[:1400]
-            correction_photo = full_photo
+            correction_photo = raw_original
             if job.get("isSemimount"):
                 url = f"{VERCEL_URL}/api/assets/{job['sessionId']}/reference.png"
                 with urllib.request.urlopen(url, timeout=60) as response:
                     correction_photo = Image.open(io.BytesIO(response.read())).convert("RGB")
-            revised, _, _ = run_local_correction(pool, correction_photo, job, correction, attempt_seed + 307, save_stage)
+            revised, _, _ = run_flux_edit(pool, correction_photo, correction, BASE_FLUX_MODEL, attempt_seed + 307, save_stage)
             buf = io.BytesIO(); revised.save(buf, format="PNG")
             check = verify_candidate(job_id, lease_id, buf.getvalue(), correction)
             if not check["pass"]:
                 raise RuntimeError("Upstream semi-mount correction did not pass. Reconstruction stopped.")
             clean_rgba = pool.prepare_clean_rgba(revised)
             clean_rgba.save(work / "processed-0.png")
-        save_stage(f"Gate 2 retry: {'; '.join(gate2_result['defects'])}")
+        save_stage(f"Gate 3 retry ({attempt + 2}/{max_attempts}): {'; '.join(gate2_result['defects'] + metal_verdict.get('defects', []))[:160]}")
 
     glb_bytes = glb_path.read_bytes()
     sha = hashlib.sha256(glb_bytes).hexdigest()

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export const GateRecordSchema = z.object({
-  stage: z.enum(['analysis', 'semimount', 'metal3d', 'assembly', 'export']),
+  stage: z.enum(['analysis', 'mask', 'semimount', 'metal3d', 'assembly', 'export']),
   status: z.enum(['checking', 'passed', 'failed', 'inconclusive', 'stale']),
   attempt: z.number().int().min(1).max(20),
   maxAttempts: z.number().int().min(1).max(20),

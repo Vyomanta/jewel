@@ -4,9 +4,10 @@ import {beforeEach, expect, it, vi} from 'vitest';
 import type {Job, LabSession} from '../lab-schema';
 
 const state = vi.hoisted(() => ({
-  job: {} as Job, session: {} as LabSession, files: new Map<string, Buffer>(), critic: vi.fn(), inspect:vi.fn(),
+  job: {} as Job, session: {} as LabSession, files: new Map<string, Buffer>(), critic: vi.fn(), inspect:vi.fn(), maskCritic: vi.fn(),
 }));
 vi.mock('./flux-verify', () => ({verifySemimountImage:state.critic}));
+vi.mock('./stage-verify', async importOriginal => ({...await importOriginal<typeof import('./stage-verify')>(), verifyPixelMask: state.maskCritic}));
 vi.mock('./residual-regions', async importOriginal=>({...await importOriginal<typeof import('./residual-regions')>(),inspectRegions:state.inspect}));
 vi.mock('../store', () => ({
   bridgeToken:async ()=>'test', getJob:async ()=>structuredClone(state.job), getSession:async ()=>state.session,
@@ -190,4 +191,19 @@ it('lets a jeweler manually approve a saved Step 3 proof and runs 3D with exact 
   const tampered=await sharp({create:{width:24,height:24,channels:3,background:'#112233'}}).png().toBuffer();
   const badRes=await post('verify_semimount',{leaseId:claim.job.leaseId,processed:tampered.toString('base64')});
   expect(badRes.status).toBe(409);
+});
+
+it('saves and verifies Colab Gate 1 SAM 2 pixel-level mask overlays',async ()=>{
+  const overlay=await png();
+  state.maskCritic.mockReset().mockResolvedValueOnce({
+    checks:Array.from({length:5},()=>({name:'mask',score:2,evidence:'pixel accurate'})),
+    hallucinationDetected:false,inconclusive:false,defects:[],correction:'',
+    erodePx:0,dilatePx:0,additionalStoneBoxes:[],excludeBoxes:[],
+    totalScore:10,pass:true,usage:{model:'gemini-test',totalTokenCount:100,durationMs:50},
+  });
+  const res=await post('verify_pixel_mask',{processed:overlay.toString('base64'),generationAttempt:1,report:{maskSource:'sam2',stoneCount:4}});
+  expect(res.status,await res.clone().text()).toBe(200);
+  expect(await res.json()).toMatchObject({ok:true,verdict:{pass:true,totalScore:10}});
+  expect(state.job.gates?.mask).toMatchObject({stage:'mask',status:'passed',score:10,proofUrl:`/api/assets/${sessionId}/pixel-mask-proof-${id}-1.png`});
+  expect(state.files.get(`pixel-mask-proof-${id}-1.png`)).toEqual(overlay);
 });

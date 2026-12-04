@@ -19,7 +19,7 @@ export default function PipelineVerification({session,jobId}:{session:LabSession
     return()=>{stopped=true;clearInterval(timer);window.removeEventListener('jewel-pipeline-updated',refresh);};
   },[session?.id,jobId,session?.analysisRevision]);
   if(!session)return null;
-  const stages=[['analysis','2 · Analysis'],['semimount','3 · Metal image'],['metal3d','4 · Metal 3D'],['assembly','5 · Gemstones'],['export','6 · CAD file']] as const;
+  const stages=[['analysis','1a · Vision'],['mask','1b · Pixel Mask'],['semimount','2 · Metal Image'],['metal3d','3 · 3D Metal (9/10)'],['assembly','4 · CAD Diamonds'],['export','5 · .3dm / .step']] as const;
   return <section className="panel" aria-label="Pipeline verification" style={{margin:'12px 0'}}><strong>Output verification</strong><div style={{display:'flex',flexWrap:'wrap',gap:12,marginTop:8}}>{stages.map(([key,label])=>{
     const gate=gates[key];return <details key={key} style={{flex:'1 1 150px',border:'1px solid #bbb',borderRadius:8,padding:8}}>
       <summary>{gate?.status==='passed'?'✓':gate?.status==='failed'?'✕':'○'} {label}<br/><small>{gate?.status??'waiting'}{gate?.score!=null?` · ${gate.score}/10`:''}</small></summary>

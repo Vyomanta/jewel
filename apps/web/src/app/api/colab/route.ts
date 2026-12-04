@@ -6,7 +6,7 @@ import {body,HttpError} from '@/lib/http';
 import {assetUrl,bridgeToken,deleteStoreFile,getJob,getSession,hasSessionFile,hash,jobs,listStoreFiles,locked,readSessionFile,readStoreFile,saveJob,saveSession,writeSessionFile,writeStoreFile} from '@/lib/store';
 import {nextRelayJob} from '@/lib/relay-queue';
 import {requireGate,gatePassed} from '@/lib/pipeline';
-import {verifyMetal3d} from '@/lib/vision/stage-verify';
+import {verifyMetal3d,verifyPixelMask} from '@/lib/vision/stage-verify';
 import {generateSemimountImage} from '@/lib/vision/semimount';
 import {auditColabSemimount,saveSemimountChunk} from '@/lib/vision/colab-semimount';
 export const runtime='nodejs';
@@ -24,7 +24,7 @@ export async function POST(request:Request){
   try{
     headers=cors(request);const token=await bridgeToken(),provided=request.headers.get('x-jewel-token')??'';
     if(provided.length!==token.length||!timingSafeEqual(Buffer.from(provided),Buffer.from(token)))return Response.json({error:'Invalid local bridge token.'},{status:401,headers});
-    const payload=z.object({workerProtocol:z.number().int().optional(),semimountRecoveryVersion:z.number().int().min(1).optional(),generationAttempt:z.number().int().min(1).max(3).optional(),action:z.enum(['heartbeat','offline','claim','progress','verify_semimount','semimount_chunk','generate_semimount','verify_metal_3d','chunk','complete','failed']),jobId:z.string().uuid().optional(),sessionId:z.string().uuid().optional(),leaseId:z.string().uuid().optional(),stage:z.string().max(200).optional(),data:z.string().max(2_600_000).optional(),offset:z.number().int().min(0).max(30*1024*1024).optional(),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),report:z.record(z.string(),z.unknown()).optional(),processed:z.string().max(4_350_000).optional(),imageBytes:z.number().int().positive().max(12*1024*1024).optional(),render:z.string().max(3_000_000).optional(),prompt:z.string().max(1800).optional(),error:z.string().max(3000).optional()}).parse(await body(request,4_440_000));
+    const payload=z.object({workerProtocol:z.number().int().optional(),semimountRecoveryVersion:z.number().int().min(1).optional(),generationAttempt:z.number().int().min(1).max(5).optional(),action:z.enum(['heartbeat','offline','claim','progress','verify_pixel_mask','verify_semimount','semimount_chunk','generate_semimount','verify_metal_3d','chunk','complete','failed']),jobId:z.string().uuid().optional(),sessionId:z.string().uuid().optional(),leaseId:z.string().uuid().optional(),stage:z.string().max(200).optional(),data:z.string().max(2_600_000).optional(),offset:z.number().int().min(0).max(30*1024*1024).optional(),sha256:z.string().regex(/^[a-f0-9]{64}$/).optional(),report:z.record(z.string(),z.unknown()).optional(),processed:z.string().max(4_350_000).optional(),imageBytes:z.number().int().positive().max(12*1024*1024).optional(),render:z.string().max(3_000_000).optional(),prompt:z.string().max(1800).optional(),error:z.string().max(3000).optional()}).parse(await body(request,4_440_000));
     const touchStatus=async(phase:'ready'|'processing'|'offline',message:string,force=false)=>{
       const now=Date.now();
       if(!force&&phase===lastStatusPhase&&now-lastStatusWriteMs<30_000)return;
@@ -127,20 +127,35 @@ export async function POST(request:Request){
         const generated=await generateSemimountImage(session,{hint:payload.prompt??job.semimountPrompt??'Preserve the exact source design'});
         return {ok:true,processed:(await readSessionFile(job.sessionId,'semimount.png')).toString('base64'),model:generated.semimountModel};
       }
+      if(payload.action==='verify_pixel_mask'){
+        if(!payload.processed)throw new HttpError('Pixel mask verification requires overlay PNG.',400);
+        const overlayBytes=Buffer.from(payload.processed,'base64');
+        const digest=hash(overlayBytes);
+        const attempt=payload.generationAttempt??((job.gates?.mask?.attempt??0)+1);
+        if(attempt>3)throw new HttpError('Gate 1 pixel-mask retry limit reached.',409);
+        const name=`pixel-mask-proof-${job.id}-${attempt}.png`;
+        await writeSessionFile(job.sessionId,name,overlayBytes,'image/png');
+        const verdict=await verifyPixelMask(await primaryEvidence(session,await readSessionFile(job.sessionId,'reference.png')),overlayBytes,session.analysis,payload.report??{});
+        job.gates={...job.gates,mask:{stage:'mask',status:verdict.pass?'passed':verdict.inconclusive?'inconclusive':'failed',attempt,maxAttempts:3,score:verdict.totalScore,defects:verdict.defects,inputHash:digest,checkedAt:new Date().toISOString(),proofUrl:assetUrl(job.sessionId,name),actionTaken:verdict.correction}};
+        await writeSessionFile(job.sessionId,`pixel-mask-verify-${job.id}-${attempt}.json`,JSON.stringify({verdict,report:payload.report??{}},null,2),'application/json');
+        job.stage=verdict.pass?`Gate 1 pixel mask approved (${verdict.totalScore}/10)`:`Gate 1 refining pixel mask (${attempt}/3)…`;
+        await saveJob(job);
+        return {ok:true,verdict};
+      }
       if(payload.action==='verify_metal_3d'){
         requireGate(job.gates?.semimount,'Step 3 semi-mount');
         if(!payload.render||!payload.sha256||!payload.report)throw new Error('Metal verification requires render, mesh hash and integrity checks.');
         const rendered=Buffer.from(payload.render,'base64');
         const attempt=(job.gates?.metal3d?.attempt??0)+1;
-        if(attempt>3)throw new Error('Step 4 retry limit reached. Use a clearer photograph or review the design.');
+        if(attempt>4)throw new Error('Gate 3 retry limit reached (requires 9/10). Use a clearer photograph or review the design.');
         const verdict=await verifyMetal3d(await primaryEvidence(session,await readSessionFile(job.sessionId,'reference.png')),await readSessionFile(job.sessionId,`accepted-semimount-${job.id}.png`),rendered,session.analysis?.category??'ring',payload.report);
         const integrity=payload.report.pass===true;
         const passed=verdict.pass&&integrity;
         const name=`metal-proof-${job.id}-${attempt}.png`;
         await writeSessionFile(job.sessionId,name,rendered,'image/png');
-        job.gates={...job.gates,metal3d:{stage:'metal3d',status:passed?'passed':verdict.inconclusive?'inconclusive':'failed',attempt,maxAttempts:3,score:verdict.totalScore,defects:[...verdict.defects,...(integrity?[]:['3D geometry integrity failed'])],inputHash:payload.sha256,checkedAt:new Date().toISOString(),proofUrl:assetUrl(job.sessionId,name),actionTaken:verdict.correction}};
+        job.gates={...job.gates,metal3d:{stage:'metal3d',status:passed?'passed':verdict.inconclusive?'inconclusive':'failed',attempt,maxAttempts:4,score:verdict.totalScore,defects:[...verdict.defects,...(integrity?[]:['3D geometry integrity failed'])],inputHash:payload.sha256,checkedAt:new Date().toISOString(),proofUrl:assetUrl(job.sessionId,name),actionTaken:verdict.correction}};
         await writeSessionFile(job.sessionId,`metal-verify-${job.id}-${attempt}.json`,JSON.stringify({verdict,integrity:payload.report},null,2),'application/json');
-        job.stage=passed?'Step 4 metal verified':'Step 4 rejected — correcting reconstruction';await saveJob(job);
+        job.stage=passed?`Gate 3 3D metal approved (${verdict.totalScore}/10)`:`Gate 3 retrying 3D metal (${verdict.totalScore}/10 — needs 9/10)`;await saveJob(job);
         return {ok:true,verdict:{...verdict,pass:passed}};
       }
       if(payload.action==='semimount_chunk'){

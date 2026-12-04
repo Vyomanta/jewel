@@ -5,6 +5,7 @@ import type { Job, LabSession, Mode, Stone } from '@/lib/lab-schema';
 import { stonePolygon } from '@/lib/lab-schema';
 import {analyzeSavedSession} from '@/lib/analysis-recovery';
 import PipelineVerification from '@/components/PipelineVerification';
+import FiveGatePipeline from '@/components/FiveGatePipeline';
 import StoneReview from '@/components/StoneReview';
 import SemimountStep from '@/components/SemimountStep';
 import VendorHandoff from '@/components/VendorHandoff';
@@ -76,7 +77,7 @@ function ImageCard({ name, url, detail, badge }: { name: string; url: string; de
   );
 }
 
-type StudioStep = 'study' | 'semimount' | 'studio3d' | 'vendor';
+type StudioStep = 'gates' | 'study' | 'semimount' | 'studio3d' | 'vendor';
 
 export default function Page() {
   const fileInput = useRef<HTMLInputElement>(null);
@@ -108,7 +109,7 @@ export default function Page() {
   const [exportingCad, setExportingCad] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [step, setStep] = useState<StudioStep>('study');
+  const [step, setStep] = useState<StudioStep>('gates');
   const [studioMode, setStudioMode] = useState<'parametric' | 'neural'>('neural');
 
   const [config, setConfig] = useState<{ visionConfigured: boolean; visionModel: string | null } | null>(null);
@@ -149,14 +150,14 @@ export default function Page() {
                 if (!current()) return;
                 if (j.sessionId !== s.id) throw new Error('This job belongs to a different ring session.');
                 setJob(j);
-                setStep(j.status === 'completed' ? 'studio3d' : 'semimount');
+                setStep('gates');
               })
               .catch(e => {if (current()) setError(e.message);});
           } else if (s.latestJob) {
             setJob(s.latestJob);
-            setStep(s.latestJob.status === 'completed' ? 'studio3d' : 'semimount');
+            setStep('gates');
           } else if (s.semimountUrl) {
-            setStep('semimount');
+            setStep('gates');
           }
         })
         .catch(e => {if (current()) setError(e.message);});
@@ -188,13 +189,27 @@ export default function Page() {
         .then(next => {
           if (!active || version !== inputVersion.current) return;
           setJob(next);
-          if (next.status === 'completed') setStep('studio3d');
+          if (next.status === 'completed') {
+            api<LabSession>(`/api/sessions/${next.sessionId}`)
+              .then(updated => { if (active && version === inputVersion.current) setSession(updated); })
+              .catch(() => {});
+          }
         })
         .catch(e => {if (active && version === inputVersion.current) setError(e.message);})
         .finally(() => {pending = false;});
     }, 2000);
     return () => {active = false; clearInterval(timer);};
   }, [job?.id, job?.status, job?.residualRepair?.status, job?.finishedAt]);
+
+  // Keep Gate 4 & Gate 5 live when MetalViewer finishes its CAD verification or repair round
+  useEffect(() => {
+    if (!job?.id) return;
+    const onUpdated = () => {
+      api<Job>(`/api/jobs/${job.id}`).then(setJob).catch(() => {});
+    };
+    window.addEventListener('jewel-pipeline-updated', onUpdated);
+    return () => window.removeEventListener('jewel-pipeline-updated', onUpdated);
+  }, [job?.id]);
 
   const running = !!job && ['queued', 'processing'].includes(job.status);
   const relayConnected = ['ready', 'processing'].includes(relay.phase);
@@ -212,7 +227,7 @@ export default function Page() {
     setError('');
     setNotice('');
     setReviewed(false);
-    setStep('study');
+    setStep('gates');
   }
 
   async function study() {
@@ -243,13 +258,8 @@ export default function Page() {
       setStones(detectedStones);
       setSelected(detectedStones.map(s => s.id));
 
-      const routing = routeJewelryReconstruction(analyzed.analysis);
-      if (routing.recommendedEngine === 'parametric_cad' && routing.parametricStudio) {
-        setStudioMode('parametric');
-        setStep('studio3d');
-        setNotice(`Instant Parametric NURBS CAD ready — ${routing.reason}`);
-      } else if (autoBuildOnUpload) {
-        setBusy('Queuing Gate 1 FLUX.2 semi-mount + Gate 2 TRELLIS.2 3D on Colab L4…');
+      if (autoBuildOnUpload) {
+        setBusy('Starting 5-Gate Colab L4 pipeline (Pixel Mask → FLUX Metal → TRELLIS 9/10)…');
         const queued = await api<Job>(`/api/sessions/${analyzed.id}/jobs`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -262,13 +272,16 @@ export default function Page() {
           }),
         });
         setJob(queued);
-        setStep('semimount');
+        setStudioMode('neural');
+        setStep('gates');
         window.history.replaceState(null, '', `/?session=${analyzed.id}&job=${queued.id}`);
         setNotice(
           relayConnected
-            ? 'Sculpted/bespoke design detected — Colab L4 is ON and building your hollow semi-mount & 3D model now!'
-            : 'Sculpted/bespoke design queued! Click "Open Colab Worker ↗" above and press ▶ (ON) to build.',
+            ? '5-Gate pipeline running on Colab L4 — each approved gate output will appear automatically.'
+            : 'Queued for Colab L4! Run the cell in Colab to process all 5 gates automatically.',
         );
+      } else {
+        setStep('gates');
       }
     } catch (e) {
       setError((e as Error).message);setNotice('');
@@ -475,10 +488,11 @@ export default function Page() {
   const hasVendorCadReady = has3D || Boolean(session?.parametricCad);
 
   const stepsMeta: Array<{ id: StudioStep; num: string; title: string; sub: string; done: boolean; disabled: boolean }> = [
-    { id: 'study', num: '1', title: 'Upload & Detect', sub: 'Stones & routing', done: Boolean(analysis), disabled: false },
-    { id: 'semimount', num: '2', title: 'Semi-Mount', sub: 'Neural GPU path', done: Boolean(session?.semimountUrl), disabled: !analysis },
-    { id: 'studio3d', num: '3', title: '3D Customize', sub: 'NURBS CAD & neural', done: has3D || hasParametricStudio, disabled: !analysis },
-    { id: 'vendor', num: '4', title: 'Vendor CAD', sub: '.3dm / .step handoff', done: Boolean(job?.cadPackageUrl || session?.parametricCad), disabled: !hasVendorCadReady },
+    { id: 'gates', num: '★', title: '5-Gate Outputs', sub: 'Clean gate view', done: Boolean(job?.cadPackageUrl), disabled: !analysis },
+    { id: 'study', num: '1', title: 'Detection', sub: 'Stones & masks', done: Boolean(analysis), disabled: false },
+    { id: 'semimount', num: '2', title: 'Metal Image', sub: 'Manual / FLUX', done: Boolean(session?.semimountUrl), disabled: !analysis },
+    { id: 'studio3d', num: '3', title: '3D Studio', sub: 'Neural & Parametric', done: has3D || hasParametricStudio, disabled: !analysis },
+    { id: 'vendor', num: '4', title: 'CAD Export', sub: '.3dm / .step', done: Boolean(job?.cadPackageUrl || session?.parametricCad), disabled: !hasVendorCadReady },
   ];
 
   return (
@@ -533,7 +547,9 @@ export default function Page() {
           ))}
         </div>
 
-        <PipelineVerification key={`${session?.id}-${session?.analysisRevision}-${session?.semimountRevision}-${job?.id}`} session={session} jobId={job?.id}/>
+        {step !== 'gates' && (
+          <PipelineVerification key={`${session?.id}-${session?.analysisRevision}-${session?.semimountRevision}-${job?.id}`} session={session} jobId={job?.id}/>
+        )}
         <div className="workspace">
           <aside className="sidebar">
             <section className="panel upload-panel">
@@ -757,6 +773,56 @@ export default function Page() {
                   </div>
                   <span className="badge">{analysis.category}</span>
                 </div>
+
+                {step === 'gates' && (
+                  <FiveGatePipeline
+                    session={session}
+                    job={job}
+                    busy={busy}
+                    running={running}
+                    relayConnected={relayConnected}
+                    onStartColabPipeline={() => queueOpenSourceSemimount('')}
+                    onRetryPipeline={() => queueOpenSourceSemimount('')}
+                    onApproveSemimount={async () => {
+                      if (!job) return;
+                      setBusy('Approving Gate 2 metal image & starting Gate 3 TRELLIS.2…');
+                      setError('');
+                      try {
+                        const updatedJob = await api<Job>(`/api/jobs/${job.id}/retry`, {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ stage: 'approve_semimount' }),
+                        });
+                        setJob(updatedJob);
+                        const updatedSession = await api<LabSession>(`/api/sessions/${session.id}`);
+                        setSession(updatedSession);
+                      } catch (e) {
+                        setError((e as Error).message);
+                      } finally {
+                        setBusy('');
+                      }
+                    }}
+                    viewerSlot={
+                      has3D && job?.modelUrl ? (
+                        <MetalViewer key={job.id} url={job.modelUrl} jobId={job.id} session={session} />
+                      ) : null
+                    }
+                    exportSlot={
+                      has3D ? (
+                        <VendorHandoff
+                          session={session}
+                          job={job}
+                          ringSizeUs={ringSizeUs}
+                          targetMetal={targetMetal}
+                          onRingSizeChange={setRingSizeUs}
+                          onTargetMetalChange={setTargetMetal}
+                          onExportCad={exportVendorCad}
+                          exportingCad={exportingCad}
+                        />
+                      ) : null
+                    }
+                  />
+                )}
 
                 {step === 'study' && (
                   <>

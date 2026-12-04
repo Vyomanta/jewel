@@ -10,8 +10,10 @@ from trellis2_conditioning import (
     apply_recessed_metal_seat,
     box_norm_to_xyxy,
     center_pad_rgba,
+    dilate_mask,
     erode_mask_for_prongs,
     polygon_stone_mask,
+    render_pixel_mask_overlay,
     rescue_blurry_ring_alpha,
     select_trellis2_pipeline_type,
 )
@@ -110,6 +112,22 @@ class TestTrellis2Conditioning(unittest.TestCase):
             output = render_metal_contact_sheet(path, Path(tmp)/"proof.png", size=120)
             with Image.open(output) as proof:
                 self.assertEqual(proof.size, (240,240))
+
+    def test_pixel_mask_overlay_and_dilation(self) -> None:
+        rgb = Image.new("RGB", (80, 80), (200, 200, 200))
+        mask = np.zeros((80, 80), dtype=np.uint8)
+        mask[30:50, 30:50] = 255
+        dilated = dilate_mask(mask, radius_px=2)
+        self.assertGreater(int(np.count_nonzero(dilated)), int(np.count_nonzero(mask)))
+        fg = np.zeros((80, 80), dtype=np.uint8)
+        fg[15:65, 15:65] = 255
+        overlay = render_pixel_mask_overlay(rgb, mask, fg)
+        self.assertEqual(overlay.size, (80, 80))
+        arr = np.asarray(overlay)
+        # Stone center is tinted vividly red (R >> G, B)
+        self.assertGreater(int(arr[40, 40, 0]), int(arr[40, 40, 1]) + 60)
+        # Metal region outside stone is tinted subtly cyan (B > R)
+        self.assertGreater(int(arr[22, 22, 2]), int(arr[22, 22, 0]))
 
 
 if __name__ == "__main__":

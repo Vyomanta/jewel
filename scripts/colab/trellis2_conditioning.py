@@ -57,6 +57,54 @@ def erode_mask_for_prongs(mask: np.ndarray, radius_px: int = 2) -> np.ndarray:
     return np.asarray(eroded, dtype=np.uint8)
 
 
+def dilate_mask(mask: np.ndarray, radius_px: int = 2) -> np.ndarray:
+    """Expand a binary stone mask slightly so bright stone edges do not bleed past the mask."""
+    if radius_px <= 0:
+        return mask
+    size = radius_px * 2 + 1
+    dilated = Image.fromarray(mask, mode="L").filter(ImageFilter.MaxFilter(size=size))
+    return np.asarray(dilated, dtype=np.uint8)
+
+
+def render_pixel_mask_overlay(
+    rgb_image: Image.Image,
+    stone_mask: np.ndarray,
+    foreground_alpha: np.ndarray | None = None,
+) -> Image.Image:
+    """Render a pixel-exact stone (red) + metal silhouette (cyan edge) visual overlay for Gate 1 review."""
+    rgb = np.asarray(rgb_image.convert("RGB"), dtype=np.float32)
+    h, w = rgb.shape[:2]
+    if stone_mask.shape[:2] != (h, w):
+        stone_mask = np.asarray(
+            Image.fromarray(stone_mask, mode="L").resize((w, h), Image.Resampling.NEAREST),
+            dtype=np.uint8,
+        )
+    stone_bin = stone_mask >= 128
+    out = rgb.copy()
+
+    # Subtle cool cyan highlight on preserved metal architecture if foreground alpha is available
+    if foreground_alpha is not None:
+        if foreground_alpha.shape[:2] != (h, w):
+            foreground_alpha = np.asarray(
+                Image.fromarray(foreground_alpha, mode="L").resize((w, h), Image.Resampling.NEAREST),
+                dtype=np.uint8,
+            )
+        fg_bin = foreground_alpha >= 96
+        metal_bin = fg_bin & (~stone_bin)
+        out[metal_bin] = out[metal_bin] * 0.82 + np.array([38.0, 198.0, 235.0], dtype=np.float32) * 0.18
+        # Crisp cyan boundary on foreground silhouette
+        fg_u8 = (fg_bin.astype(np.uint8) * 255)
+        fg_edge = (dilate_mask(fg_u8, 1) > 0) & (~fg_bin)
+        out[fg_edge] = np.array([0.0, 210.0, 255.0], dtype=np.float32)
+
+    # Vivid translucent red fill + sharp red boundary on pixel-exact gemstone regions
+    out[stone_bin] = out[stone_bin] * 0.48 + np.array([255.0, 48.0, 64.0], dtype=np.float32) * 0.52
+    stone_u8 = (stone_bin.astype(np.uint8) * 255)
+    stone_edge = (stone_u8 > 0) & (erode_mask_for_prongs(stone_u8, 1) == 0)
+    out[stone_edge] = np.array([255.0, 28.0, 48.0], dtype=np.float32)
+    return Image.fromarray(np.clip(np.round(out), 0, 255).astype(np.uint8), mode="RGB")
+
+
 def estimate_metal_seat_rgb(rgba: np.ndarray, stone_mask: np.ndarray) -> tuple[int, int, int]:
     """Sample opaque non-stone ring metal pixels to compute a realistic darkened empty-seat tone."""
     alpha = rgba[:, :, 3]
@@ -442,7 +490,7 @@ def render_metal_contact_sheet(glb_path: Path, output_path: Path, size: int = 42
         stride = max(1, len(faces) // max_faces)
         faces = faces[::stride]
 
-    sheet = Image.new("RGB", (size * 2, size * 2), "#f0f0f0")
+    sheet = Image.new("RGB", (size * 2, size * 2), "#f5f5f5")
     views = [("Front", (0, 0, 1)), ("Side", (1, 0, 0)), ("Top", (0, 1, 0)), ("Three-quarter", (0.85, 0.72, 1.0))]
     key_light = np.array([-0.28, 0.55, 0.85], dtype=np.float64)
     key_light /= np.linalg.norm(key_light)
@@ -478,14 +526,14 @@ def render_metal_contact_sheet(glb_path: Path, output_path: Path, size: int = 42
         spec = np.power(np.abs(normals @ half_vec), 16.0)
         shades = np.clip(0.24 + 0.54 * ndotl_key + 0.18 * ndotl_fill + 0.28 * spec, 0.0, 1.0)
 
-        tile = Image.new("RGB", (size, size), "#f0f0f0")
+        tile = Image.new("RGB", (size, size), "#f5f5f5")
         draw = ImageDraw.Draw(tile)
         xy = tris[:, :, :2] * (size * 0.74)
         xy[:, :, 0] += size / 2.0
         xy[:, :, 1] = size / 2.0 - xy[:, :, 1]
         order = np.argsort(tris[:, :, 2].mean(axis=1))
         for j in order:
-            v = int(55 + 185 * shades[j])
+            v = int(68 + 180 * shades[j])
             draw.polygon(
                 ((float(xy[j, 0, 0]), float(xy[j, 0, 1])),
                  (float(xy[j, 1, 0]), float(xy[j, 1, 1])),
