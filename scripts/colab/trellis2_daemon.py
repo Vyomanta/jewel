@@ -70,7 +70,7 @@ FAST_FLUX_MODEL = "black-forest-labs/FLUX.2-klein-4B"
 BASE_FLUX_MODEL = "black-forest-labs/FLUX.2-klein-base-4B"
 DEFAULT_TRELLIS_MODEL = "microsoft/TRELLIS.2-4B"
 DIRECT_CUDA_MIN_VRAM_GIB = 20.0
-DUAL_RAM_CACHE_MIN_GIB = 36.0
+DUAL_RAM_CACHE_MIN_GIB = 80.0
 FAST_CHUNK_SIZE = 1_800_000
 LEGACY_CHUNK_SIZE = 240_000
 
@@ -473,6 +473,22 @@ class WarmModelPool:
     def offload_all(self) -> None:
         self._free_gpu()
 
+    def release_non_trellis_ram(self) -> None:
+        """Evict FLUX and SAM 2 from CPU RAM before TRELLIS/o_voxel bake to stay well under 53 GiB Colab RAM."""
+        self._free_gpu()
+        if self.flux_pipes:
+            self.flux_pipes.clear()
+            self.flux_offloaded.clear()
+        if self.sam2_predictor is not None:
+            self.sam2_predictor = None
+        gc.collect()
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+
 
 def run_flux_edit(
     pool: WarmModelPool,
@@ -730,9 +746,13 @@ def run_pixel_mask_gate(
         if isinstance(verdict.get("dilatePx"), (int, float)) and int(verdict["dilatePx"]) > 0:
             dilate_px = min(4, dilate_px + int(verdict["dilatePx"]))
 
-    # Free SAM 2 off GPU before FLUX loads
-    if pool is not None and hasattr(pool, "offload_all"):
-        pool.offload_all()
+    # Release SAM 2 completely off GPU & RAM before FLUX loads
+    if pool is not None:
+        if hasattr(pool, "offload_all"):
+            pool.offload_all()
+        if hasattr(pool, "sam2_predictor"):
+            pool.sam2_predictor = None
+        gc.collect()
 
     mask_img = Image.fromarray(final_mask, mode="L") if final_mask is not None and np.any(final_mask > 0) else None
     return mask_img, {"maskSource": mask_source, "stoneCount": len(stones), "history": history}
@@ -775,11 +795,10 @@ def run_local_correction(
     return run_flux_edit(pool, photo, prompt, model_id, seed, save_stage, stone_mask=mask)
 
 
-def bake_glb_isolated(mesh: Any, work_dir: Path, glb_path: Path, dec_target: int, tex_size: int, save_stage) -> str:
+def save_bake_input(mesh: Any, work_dir: Path) -> Path:
+    """Serialize TRELLIS.2 mesh tensors to disk so the caller can `del mesh` BEFORE spawning the bake subprocess."""
     import torch
 
-    raw_verts_np = mesh.vertices.detach().cpu().numpy()
-    raw_faces_np = mesh.faces.detach().cpu().numpy()
     bake_pt = work_dir / "_bake_input.pt"
     torch.save(
         {
@@ -792,7 +811,11 @@ def bake_glb_isolated(mesh: Any, work_dir: Path, glb_path: Path, dec_target: int
         },
         str(bake_pt),
     )
+    return bake_pt
 
+
+def bake_glb_isolated(bake_pt: Path, glb_path: Path, dec_target: int, tex_size: int, save_stage) -> str:
+    """Run o_voxel.postprocess.to_glb in a crash-isolated subprocess without duplicating mesh tensors in parent RAM."""
     bake_script = (
         "import sys, torch, o_voxel\n"
         "d = torch.load(sys.argv[1], map_location='cpu', weights_only=False)\n"
@@ -828,9 +851,13 @@ def bake_glb_isolated(mesh: Any, work_dir: Path, glb_path: Path, dec_target: int
 
     if rc != 0 or not glb_path.is_file() or glb_path.stat().st_size < 1000:
         save_stage(f"Exporting clean trimesh GLB fallback (rc={rc})...")
+        import torch
         import trimesh
-        tm = trimesh.Trimesh(vertices=raw_verts_np, faces=raw_faces_np, process=True)
+        d = torch.load(str(bake_pt), map_location="cpu", weights_only=False)
+        tm = trimesh.Trimesh(vertices=d["vertices"].numpy(), faces=d["faces"].numpy(), process=True)
         tm.export(str(glb_path))
+        del d, tm
+        gc.collect()
         fallback_used = f"trimesh_direct_after_{rc}"
 
     bake_pt.unlink(missing_ok=True)
@@ -1046,6 +1073,9 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
     clean_rgba.save(work / "processed-0.png")
 
     # --- Gate 3: Warm TRELLIS.2-4B + crash-isolated PBR GLB bake + 9/10 3D Expert ---
+    # Evict FLUX & SAM 2 from CPU RAM before TRELLIS + o_voxel bake so 53 GiB Colab RAM never OOM-kills (-9).
+    if hasattr(pool, "release_non_trellis_ram"):
+        pool.release_non_trellis_ram()
     glb_path = work / "metal.glb"
     seed = int(job.get("seed", 42))
     max_attempts = 4
@@ -1062,14 +1092,18 @@ def process_job(pool: WarmModelPool, job: dict[str, Any]) -> None:
         torch.cuda.synchronize()
         report["inferenceSeconds"] = round(time.perf_counter() - t_inf, 2)
 
-        # Offload TRELLIS.2 from GPU BEFORE isolated subprocess bake so bake gets 100% of L4 VRAM
+        # Offload TRELLIS.2 and free live mesh tensors BEFORE spawning o_voxel bake subprocess
         pool.offload_all()
         mesh.simplify(16777216)
-        t_post = time.perf_counter()
-        save_stage("Gate 3: baking PBR GLB mesh (crash-isolated subprocess)...")
-        fb = bake_glb_isolated(mesh, work, glb_path, int(job.get("decimationTarget", 60000)), int(job.get("textureSize", 1024)), save_stage)
+        bake_pt = save_bake_input(mesh, work)
         del mesh
         gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+        t_post = time.perf_counter()
+        save_stage("Gate 3: baking PBR GLB mesh (crash-isolated subprocess)...")
+        fb = bake_glb_isolated(bake_pt, glb_path, int(job.get("decimationTarget", 60000)), int(job.get("textureSize", 1024)), save_stage)
         if fb:
             report["postprocessFallback"] = fb
         report["postprocessSeconds"] = round(time.perf_counter() - t_post, 2)

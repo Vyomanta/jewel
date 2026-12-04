@@ -26,7 +26,7 @@ export async function POST(request:Request,ctx:{params:Promise<{id:string}>}){
         const gate=previous.gates?.semimount;
         if(!gate?.proofUrl)throw new HttpError('This job has no saved Step 3 semi-mount proof image to approve.',409);
         const proofFile=decodeURIComponent(gate.proofUrl.split('/').pop()?.split('?')[0]??'');
-        if(!proofFile.startsWith(`semimount-proof-${previous.id}-`)||!/^semimount-proof-[a-f0-9-]{36}-[1-4]\.png$/.test(proofFile))
+        if(!proofFile.startsWith(`semimount-proof-${previous.id}-`)||!/^semimount-proof-[a-f0-9-]{36}-[1-5]\.png$/.test(proofFile))
           throw new HttpError('Saved Step 3 proof file name is invalid.',400);
         const proofBytes=await readSessionFile(session.id,proofFile);
         const meta=await sharp(proofBytes,{limitInputPixels:25_000_000}).metadata().catch(()=>null);
@@ -39,21 +39,24 @@ export async function POST(request:Request,ctx:{params:Promise<{id:string}>}){
         await writeSessionFile(session.id,semimountName,proofBytes,'image/png');
         await writeSessionFile(session.id,'semimount.png',proofBytes,'image/png');
         const approvedAt=new Date().toISOString();
-        previous.manualSemimountApproval={
-          approvedAt,
-          sourceAttempt:gate.attempt,
-          originalScore:gate.score,
-          inputHash:digest,
-          proofUrl:gate.proofUrl,
-        };
+        const alreadyPassed=gate.status==='passed';
+        if(!alreadyPassed){
+          previous.manualSemimountApproval={
+            approvedAt,
+            sourceAttempt:gate.attempt,
+            originalScore:gate.score,
+            inputHash:digest,
+            proofUrl:gate.proofUrl,
+          };
+        }
         previous.gates={
           ...previous.gates,
           semimount:{
             ...gate,
             status:'passed',
             inputHash:digest,
-            checkedAt:approvedAt,
-            actionTaken:`Manually approved by jeweler from proof ${gate.attempt} (original AI score: ${gate.score ?? 'n/a'}/10)`,
+            checkedAt:alreadyPassed?gate.checkedAt:approvedAt,
+            actionTaken:alreadyPassed?(gate.actionTaken??`Resumed Gate 3 from approved Gate 2 metal image (${gate.score ?? 'n/a'}/10)`):`Manually approved by jeweler from proof ${gate.attempt} (original AI score: ${gate.score ?? 'n/a'}/10)`,
           },
         };
         previous.useSemimount=true;
@@ -61,13 +64,13 @@ export async function POST(request:Request,ctx:{params:Promise<{id:string}>}){
         previous.generateOpenSourceSemimount=false;
         delete previous.resumeSemimountAttempt;
         previous.status='queued';
-        previous.stage='Manually approved metal proof — queued for TRELLIS.2 3D on Colab L4';
+        previous.stage=alreadyPassed?'Resuming Gate 3 TRELLIS.2 from approved Gate 2 metal image':'Manually approved metal proof — queued for TRELLIS.2 3D on Colab L4';
         delete previous.error;delete previous.startedAt;delete previous.finishedAt;delete previous.leaseId;
         await saveJob(previous);
         await saveSession({
           ...session,
           semimountUrl:assetUrl(session.id,semimountName),
-          semimountModel:'FLUX.2 semi-mount (manually approved by jeweler)',
+          semimountModel:alreadyPassed?(session.semimountModel??'FLUX.2 semi-mount (Gate 2 approved)'):'FLUX.2 semi-mount (manually approved by jeweler)',
           semimountRevision:rev,
           semimountSelectedAt:approvedAt,
         });

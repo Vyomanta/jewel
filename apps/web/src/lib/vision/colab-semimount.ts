@@ -32,9 +32,16 @@ export async function auditColabSemimount(job: Job, session: LabSession, payload
     previous?.status === 'passed' &&
     previous.inputHash === job.manualSemimountApproval.inputHash,
   );
-  const preApproved = repaired || manuallyApproved;
+  const resumedApproved = Boolean(
+    job.useSemimount &&
+    !job.generateOpenSourceSemimount &&
+    previous?.status === 'passed' &&
+    job.semimountInputHash &&
+    previous.inputHash === job.semimountInputHash,
+  );
+  const preApproved = repaired || manuallyApproved || resumedApproved;
   const maxAttempts = 5;
-  const attempt = repaired ? previous!.attempt : manuallyApproved ? previous!.attempt : sameImage ? previous.attempt : (previous?.attempt ?? 0) + 1;
+  const attempt = (repaired || manuallyApproved || resumedApproved) ? previous!.attempt : sameImage ? previous.attempt : (previous?.attempt ?? 0) + 1;
   if (attempt > maxAttempts && !preApproved) throw new HttpError('Gate 2 reached its five-image limit.', 409);
   const verdictFile = `gate1-verify-${job.id}-${attempt}.json`;
   const manualVerdict = (): SemimountVerificationResult => ({

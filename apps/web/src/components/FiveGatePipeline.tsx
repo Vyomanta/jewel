@@ -146,9 +146,16 @@ export default function FiveGatePipeline({
             <StatusPill state="working" label={relayConnected ? 'Colab L4 running…' : 'Waiting for Colab L4 ▶'} />
           )}
           {jobFailed && (
-            <button className="primary" disabled={!!busy} onClick={onRetryPipeline}>
-              Retry Pipeline on Colab L4 ↻
-            </button>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {semimountGate?.status === 'passed' && semimountGate?.proofUrl && (
+                <button className="primary" disabled={!!busy} onClick={onApproveSemimount}>
+                  Resume Gate 3 (Use Approved {semimountGate.score ?? 9}/10 Metal) →
+                </button>
+              )}
+              <button className={semimountGate?.status === 'passed' ? 'secondary' : 'primary'} disabled={!!busy} onClick={onRetryPipeline}>
+                Restart Full Pipeline ↻
+              </button>
+            </div>
           )}
         </div>
 
